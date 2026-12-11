@@ -1,5 +1,5 @@
 const expect = require('chai').expect;
-const { setupTest, testPageURL, switchFrame } = require('../../../helpers/testing-utils');
+const { setupTest, testPageURL, switchFrame } = require('../../../helpers/testing-utils.js');
 
 const TEST_PAGE_URL = testPageURL('outstream.html');
 const CREATIVE_IFRAME_CSS_SELECTOR = 'div[id="video_ad_unit_1"] > div:nth-child(2) > iframe:nth-child(1)';
@@ -8,11 +8,11 @@ const EXPECTED_TARGETING_KEYS = {
   hb_format: 'video',
   hb_size: '640x480',
   hb_pb: '10.00',
-  hb_bidder: 'appnexus',
-  hb_format_appnexus: 'video',
-  hb_size_appnexus: '640x480',
-  hb_pb_appnexus: '10.00',
-  hb_bidder_appnexus: 'appnexus'
+  hb_bidder: 'msft',
+  hb_format_msft: 'video',
+  hb_size_msft: '640x480',
+  hb_pb_msft: '10.00',
+  hb_bidder_msft: 'msft'
 };
 
 setupTest({
@@ -27,7 +27,7 @@ setupTest({
     const targetingKeys = result['video_ad_unit_2'];
     expect(targetingKeys).to.include(EXPECTED_TARGETING_KEYS);
     expect(targetingKeys.hb_adid).to.be.a('string');
-    expect(targetingKeys.hb_adid_appnexus).to.be.a('string');
+    expect(targetingKeys.hb_adid_msft).to.be.a('string');
   });
 
   it('should render the video ad on the page', async function() {

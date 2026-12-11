@@ -8,23 +8,25 @@ import {
   timestamp,
   isStr,
   logError,
+  logInfo,
   isBoolean,
   buildUrl,
   isEmpty,
-  isArray,
-  isEmptyStr
+  isArray
 } from '../src/utils.js';
 import { ajax } from '../src/ajax.js';
 import { submodule } from '../src/hook.js';
-import {getStorageManager} from '../src/storageManager.js';
-import { uspDataHandler } from '../src/adapterManager.js';
-import {MODULE_TYPE_UID} from '../src/activities/modules.js';
+import { getStorageManager } from '../src/storageManager.js';
+import { MODULE_TYPE_UID } from '../src/activities/modules.js';
 
 /**
  * @typedef {import('../modules/userId/index.js').Submodule} Submodule
  * @typedef {import('../modules/userId/index.js').SubmoduleConfig} SubmoduleConfig
  * @typedef {import('../modules/userId/index.js').ConsentData} ConsentData
  * @typedef {import('../modules/userId/index.js').IdResponse} IdResponse
+ * @typedef {import('../modules/userId/spec.js').IdProviderSpec} IdProviderSpec
+ * @typedef {import('../modules/userId/spec.js').IdHandle} IdHandle
+ * @typedef {import('./lotamePanoramaIdSystem.d.ts').LotamePanoramaIdSystemModuleName} LotamePanoramaIdSystemModuleName
  */
 
 const KEY_ID = 'panoramaId';
@@ -38,17 +40,28 @@ const MISSING_CORE_CONSENT = 111;
 const GVLID = 95;
 const ID_HOST = 'id.crwdcntrl.net';
 const ID_HOST_COOKIELESS = 'c.ltmsphrcl.net';
+const DO_NOT_HONOR_CONFIG = false;
 
-export const storage = getStorageManager({moduleType: MODULE_TYPE_UID, moduleName: MODULE_NAME});
+export const storage = getStorageManager({ moduleType: MODULE_TYPE_UID, moduleName: MODULE_NAME });
 let cookieDomain;
+let serverSetWarned = false;
+
+export function resetServerSetWarning() {
+  serverSetWarned = false;
+}
+const defaultStorageConfig = {
+  type: 'cookie&html5',
+  name: 'panoramaId'
+};
 
 /**
  * Set the Lotame First Party Profile ID in the first party namespace
  * @param {String} profileId
+ * @param {SubmoduleConfig['storage']} storageConfig
  */
-function setProfileId(profileId) {
-  if (storage.cookiesAreEnabled()) {
-    let expirationDate = new Date(timestamp() + NINE_MONTHS_MS).toUTCString();
+function setProfileId(profileId, storageConfig) {
+  if (cookiesAreEnabled(storageConfig) && !keepServerSetCookie(KEY_PROFILE, profileId, storageConfig)) {
+    const expirationDate = new Date(timestamp() + NINE_MONTHS_MS).toUTCString();
     storage.setCookie(
       KEY_PROFILE,
       profileId,
@@ -58,20 +71,40 @@ function setProfileId(profileId) {
       undefined
     );
   }
-  if (storage.hasLocalStorage()) {
+  if (localStorageIsEnabled(storageConfig)) {
     storage.setDataInLocalStorage(KEY_PROFILE, profileId, undefined);
+  }
+}
+
+/**
+ * With `storage.serverSet`, a first-party server sets these cookies for longer than script can (Safari caps
+ * script-set cookies at 7 days), so rewriting an unchanged value from script would shorten its expiry.
+ * @param {String} key
+ * @param {String} value
+ * @param {SubmoduleConfig['storage']} storageConfig
+ * @returns {boolean} true if the cookie already holds `value` and should not be written again
+ */
+function keepServerSetCookie(key, value, storageConfig) {
+  if (storageConfig.serverSet !== true) {
+    return false;
+  }
+  try {
+    return storage.getCookie(key, undefined) === String(value);
+  } catch (e) {
+    // e.g. a cookie that isn't valid URI encoding: writing the new value repairs it
+    return false;
   }
 }
 
 /**
  * Get the Lotame profile id by checking cookies first and then local storage
  */
-function getProfileId() {
+function getProfileId(storageConfig) {
   let profileId;
-  if (storage.cookiesAreEnabled()) {
+  if (cookiesAreEnabled(storageConfig, DO_NOT_HONOR_CONFIG)) {
     profileId = storage.getCookie(KEY_PROFILE, undefined);
   }
-  if (!profileId && storage.hasLocalStorage()) {
+  if (!profileId && localStorageIsEnabled(storageConfig, DO_NOT_HONOR_CONFIG)) {
     profileId = storage.getDataFromLocalStorage(KEY_PROFILE, undefined);
   }
   return profileId;
@@ -81,23 +114,13 @@ function getProfileId() {
  * Get a value from browser storage by checking cookies first and then local storage
  * @param {String} key
  */
-function getFromStorage(key) {
+function getFromStorage(key, storageConfig) {
   let value = null;
-  if (storage.cookiesAreEnabled()) {
+  if (cookiesAreEnabled(storageConfig, DO_NOT_HONOR_CONFIG)) {
     value = storage.getCookie(key, undefined);
   }
-  if (storage.hasLocalStorage() && value === null) {
-    const storedValueExp = storage.getDataFromLocalStorage(
-      `${key}_exp`, undefined
-    );
-
-    if (storedValueExp === '' || storedValueExp === null) {
-      value = storage.getDataFromLocalStorage(key, undefined);
-    } else if (storedValueExp) {
-      if ((new Date(parseInt(storedValueExp, 10))).getTime() - Date.now() > 0) {
-        value = storage.getDataFromLocalStorage(key, undefined);
-      }
-    }
+  if (value === null && localStorageIsEnabled(storageConfig, DO_NOT_HONOR_CONFIG)) {
+    value = storage.getDataFromLocalStorage(key, undefined);
   }
   return value;
 }
@@ -106,16 +129,18 @@ function getFromStorage(key) {
  * Save a key/value pair to the browser cache (cookies and local storage)
  * @param {String} key
  * @param {String} value
+ * @param {SubmoduleConfig['storage']} storageConfig
  * @param {Number} expirationTimestamp
  */
 function saveLotameCache(
   key,
   value,
+  storageConfig,
   expirationTimestamp = timestamp() + DAYS_TO_CACHE * DAY_MS
 ) {
   if (key && value) {
-    let expirationDate = new Date(expirationTimestamp).toUTCString();
-    if (storage.cookiesAreEnabled()) {
+    const expirationDate = new Date(expirationTimestamp).toUTCString();
+    if (cookiesAreEnabled(storageConfig) && !keepServerSetCookie(key, value, storageConfig)) {
       storage.setCookie(
         key,
         value,
@@ -125,12 +150,7 @@ function saveLotameCache(
         undefined
       );
     }
-    if (storage.hasLocalStorage()) {
-      storage.setDataInLocalStorage(
-        `${key}_exp`,
-        String(expirationTimestamp),
-        undefined
-      );
+    if (localStorageIsEnabled(storageConfig)) {
       storage.setDataInLocalStorage(key, value, undefined);
     }
   }
@@ -140,22 +160,22 @@ function saveLotameCache(
  * Retrieve all the cached values from cookies and/or local storage
  * @param {Number} clientId
  */
-function getLotameLocalCache(clientId = undefined) {
-  let cache = {
-    data: getFromStorage(KEY_ID),
+function getLotameLocalCache(clientId = undefined, storageConfig) {
+  const cache = {
+    data: getFromStorage(KEY_ID, storageConfig),
     expiryTimestampMs: 0,
     clientExpiryTimestampMs: 0,
   };
 
   try {
     if (clientId) {
-      const rawClientExpiry = getFromStorage(`${KEY_EXPIRY}_${clientId}`);
+      const rawClientExpiry = getFromStorage(`${KEY_EXPIRY}_${clientId}`, storageConfig);
       if (isStr(rawClientExpiry)) {
         cache.clientExpiryTimestampMs = parseInt(rawClientExpiry, 10);
       }
     }
 
-    const rawExpiry = getFromStorage(KEY_EXPIRY);
+    const rawExpiry = getFromStorage(KEY_EXPIRY, storageConfig);
     if (isStr(rawExpiry)) {
       cache.expiryTimestampMs = parseInt(rawExpiry, 10);
     }
@@ -170,10 +190,10 @@ function getLotameLocalCache(clientId = undefined) {
  * Clear a cached value from cookies and local storage
  * @param {String} key
  */
-function clearLotameCache(key) {
+function clearLotameCache(key, storageConfig) {
   if (key) {
-    if (storage.cookiesAreEnabled()) {
-      let expirationDate = new Date(0).toUTCString();
+    if (cookiesAreEnabled(storageConfig, DO_NOT_HONOR_CONFIG)) {
+      const expirationDate = new Date(0).toUTCString();
       storage.setCookie(
         key,
         '',
@@ -183,12 +203,76 @@ function clearLotameCache(key) {
         undefined
       );
     }
-    if (storage.hasLocalStorage()) {
+    if (localStorageIsEnabled(storageConfig, DO_NOT_HONOR_CONFIG)) {
       storage.removeDataFromLocalStorage(key, undefined);
     }
   }
 }
-/** @type {Submodule} */
+/**
+ * @param {SubmoduleConfig['storage']} storageConfig
+ * @param {boolean} honorConfig - false to override for reading or deleting old cookies
+ * @returns {boolean} for whether we can write the cookie
+ */
+function cookiesAreEnabled(storageConfig, honorConfig = true) {
+  if (honorConfig) {
+    return storage.cookiesAreEnabled() && storageConfig.type.includes('cookie');
+  }
+  return storage.cookiesAreEnabled();
+}
+/**
+ * @param {SubmoduleConfig['storage']} storageConfig
+ * @param {boolean} honorConfig - false to override for reading or deleting old stored items
+ * @returns {boolean} for whether we can write the cookie
+ */
+function localStorageIsEnabled(storageConfig, honorConfig = true) {
+  if (honorConfig) {
+    return storage.hasLocalStorage() && storageConfig.type.includes('html5');
+  }
+  return storage.hasLocalStorage();
+}
+/**
+ * @param {SubmoduleConfig} config
+ * @returns {null|string} - string error if it finds one, null otherwise.
+ */
+function checkConfigHasErrorsAndReport(config) {
+  let error = null;
+  if (typeof config?.storage !== 'undefined') {
+    const READABLE_MODULE_NAME = 'Lotame ID module';
+    const PERMITTED_STORAGE_TYPES = ['cookie', 'html5', 'cookie&html5'];
+    if (typeof config.storage.name !== 'undefined' && config.storage.name !== KEY_ID) {
+      logError(`Misconfigured ${READABLE_MODULE_NAME}, "storage.name" is expected to be "${KEY_ID}", actual is "${config.storage.name}"`);
+      error = true;
+    } else if (typeof config.storage.type !== 'undefined' && !PERMITTED_STORAGE_TYPES.includes(config.storage.type)) {
+      logError(`Misconfigured ${READABLE_MODULE_NAME}, "storage.type" is expected to be one of "${PERMITTED_STORAGE_TYPES.join(', ')}", actual is "${config.storage.type}"`);
+    }
+  }
+  return error;
+}
+/**
+ * Delete what the User ID module stored under the same storage name before this module managed storage.
+ * @param {IdHandle} handle
+ */
+function removeCoreCopy(handle) {
+  // The core's copy shares Lotame's `panoramaId` name, and its bookkeeping keys (e.g. `panoramaId_cst`) are the
+  // core's, not disclosed by Lotame, so they can't be read here to tell whether there is a copy. Remove it every
+  // time instead: remove() goes through the core's own storage, and deleting keys that aren't there is harmless.
+  let ownLocalValue = storage.hasLocalStorage() ? storage.getDataFromLocalStorage(KEY_ID) : null;
+  if (ownLocalValue != null && storage.getDataFromLocalStorage(`${KEY_ID}_exp`) != null) {
+    // `panoramaId_exp` (which Lotame does disclose) is the core's: it wrote localStorage `panoramaId` last, URI-encoded
+    try {
+      ownLocalValue = decodeURIComponent(ownLocalValue);
+    } catch (e) {
+      ownLocalValue = null;
+    }
+  }
+  handle.remove();
+  // remove() also deletes Lotame's own localStorage `panoramaId`
+  if (ownLocalValue != null) {
+    storage.setDataInLocalStorage(KEY_ID, ownLocalValue);
+  }
+}
+
+/** @type {IdProviderSpec<LotamePanoramaIdSystemModuleName>} */
 export const lotamePanoramaIdSubmodule = {
   /**
    * used to link submodule with config
@@ -219,14 +303,29 @@ export const lotamePanoramaIdSubmodule = {
    * @param {SubmoduleConfig} [config]
    * @param {ConsentData} [consentData]
    * @param {(Object|undefined)} cacheIdObj
+   * @param {IdHandle} [handle]
    * @returns {IdResponse|undefined}
    */
-  getId(config, consentData, cacheIdObj) {
+  getId(config, consentData, cacheIdObj, handle) {
+    config = config || {};
+    if (checkConfigHasErrorsAndReport(config)) {
+      return;
+    }
     cookieDomain = lotamePanoramaIdSubmodule.findRootDomain();
+    if (config.storage) {
+      // Lotame's cache logic decides, not the User ID module's copy
+      handle.manage();
+      removeCoreCopy(handle);
+    }
     const configParams = (config && config.params) || {};
     const clientId = configParams.clientId;
     const hasCustomClientId = !isEmpty(clientId);
-    const localCache = getLotameLocalCache(clientId);
+    const storageConfig = { ...defaultStorageConfig, ...config.storage };
+    if (storageConfig.serverSet === true && !serverSetWarned) {
+      serverSetWarned = true;
+      logInfo(`${MODULE_NAME}: storage.serverSet is on; a first-party server must renew ${KEY_PROFILE} (see the module docs).`);
+    }
+    const localCache = getLotameLocalCache(clientId, storageConfig);
 
     const hasExpiredPanoId = Date.now() > localCache.expiryTimestampMs;
 
@@ -247,54 +346,30 @@ export const lotamePanoramaIdSubmodule = {
       };
     }
 
-    const storedUserId = getProfileId();
-
-    // Add CCPA Consent data handling
-    const usp = uspDataHandler.getConsentData();
-
-    let usPrivacy;
-    if (typeof usp !== 'undefined' && !isEmpty(usp) && !isEmptyStr(usp)) {
-      usPrivacy = usp;
-    }
-    if (!usPrivacy) {
-      // fallback to 1st party cookie
-      usPrivacy = getFromStorage('us_privacy');
-    }
+    const storedUserId = getProfileId(storageConfig);
 
     const getRequestHost = function() {
-      if (navigator.userAgent && navigator.userAgent.indexOf('Safari') != -1 && navigator.userAgent.indexOf('Chrome') == -1) {
+      if (navigator.userAgent && navigator.userAgent.indexOf('Safari') !== -1 && navigator.userAgent.indexOf('Chrome') === -1) {
         return ID_HOST_COOKIELESS;
       }
       return ID_HOST;
-    }
+    };
 
     const resolveIdFunction = function (callback) {
-      let queryParams = {};
+      const queryParams = {};
       if (storedUserId) {
         queryParams.fp = storedUserId;
       }
 
       let consentString;
       if (consentData) {
-        if (isBoolean(consentData.gdprApplies)) {
-          queryParams.gdpr_applies = consentData.gdprApplies;
+        if (isBoolean(consentData.gdpr?.gdprApplies)) {
+          queryParams.gdpr_applies = consentData.gdpr.gdprApplies;
         }
-        consentString = consentData.consentString;
-      }
-      // If no consent string, try to read it from 1st party cookies
-      if (!consentString) {
-        consentString = getFromStorage('eupubconsent-v2');
-      }
-      if (!consentString) {
-        consentString = getFromStorage('euconsent-v2');
+        consentString = consentData.gdpr?.consentString;
       }
       if (consentString) {
         queryParams.gdpr_consent = consentString;
-      }
-
-      // Add usPrivacy to the url
-      if (usPrivacy) {
-        queryParams.us_privacy = usPrivacy;
       }
 
       // Add clientId to the url
@@ -314,7 +389,7 @@ export const lotamePanoramaIdSubmodule = {
           let coreId;
           if (response) {
             try {
-              let responseObj = JSON.parse(response);
+              const responseObj = JSON.parse(response);
               const hasNoConsentErrors = !(
                 isArray(responseObj.errors) &&
                 responseObj.errors.indexOf(MISSING_CORE_CONSENT) !== -1
@@ -322,11 +397,12 @@ export const lotamePanoramaIdSubmodule = {
 
               if (hasCustomClientId) {
                 if (hasNoConsentErrors) {
-                  clearLotameCache(`${KEY_EXPIRY}_${clientId}`);
+                  clearLotameCache(`${KEY_EXPIRY}_${clientId}`, storageConfig);
                 } else if (isStr(responseObj.no_consent) && responseObj.no_consent === 'CLIENT') {
                   saveLotameCache(
                     `${KEY_EXPIRY}_${clientId}`,
                     responseObj.expiry_ts,
+                    storageConfig,
                     responseObj.expiry_ts
                   );
 
@@ -336,28 +412,29 @@ export const lotamePanoramaIdSubmodule = {
                 }
               }
 
-              saveLotameCache(KEY_EXPIRY, responseObj.expiry_ts, responseObj.expiry_ts);
+              saveLotameCache(KEY_EXPIRY, responseObj.expiry_ts, storageConfig, responseObj.expiry_ts);
 
               if (isStr(responseObj.profile_id)) {
                 if (hasNoConsentErrors) {
-                  setProfileId(responseObj.profile_id);
+                  setProfileId(responseObj.profile_id, storageConfig);
                 }
 
                 if (isStr(responseObj.core_id)) {
                   saveLotameCache(
                     KEY_ID,
                     responseObj.core_id,
+                    storageConfig,
                     responseObj.expiry_ts
                   );
                   coreId = responseObj.core_id;
                 } else {
-                  clearLotameCache(KEY_ID);
+                  clearLotameCache(KEY_ID, storageConfig);
                 }
               } else {
                 if (hasNoConsentErrors) {
-                  clearLotameCache(KEY_PROFILE);
+                  clearLotameCache(KEY_PROFILE, storageConfig);
                 }
-                clearLotameCache(KEY_ID);
+                clearLotameCache(KEY_ID, storageConfig);
               }
             } catch (error) {
               logError(error);
@@ -374,6 +451,15 @@ export const lotamePanoramaIdSubmodule = {
     };
 
     return { callback: resolveIdFunction };
+  },
+  extendId(...args) {
+    return lotamePanoramaIdSubmodule.getId(...args);
+  },
+  onDataDeletionRequest(config) {
+    cookieDomain = lotamePanoramaIdSubmodule.findRootDomain();
+    const clientId = config?.params?.clientId;
+    [KEY_ID, KEY_EXPIRY, KEY_PROFILE, !isEmpty(clientId) && `${KEY_EXPIRY}_${clientId}`]
+      .forEach(key => clearLotameCache(key, defaultStorageConfig));
   },
   eids: {
     lotamePanoramaId: {

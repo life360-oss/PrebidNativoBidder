@@ -1,8 +1,11 @@
-import {deepAccess, deepSetValue, isArray, isNumber, isStr, logInfo, parseSizesInput} from '../src/utils.js';
-import {registerBidder} from '../src/adapters/bidderFactory.js';
-import {BANNER, VIDEO} from '../src/mediaTypes.js';
-import {config} from '../src/config.js';
-import {getBidFloor} from '../libraries/adkernelUtils/adkernelUtils.js'
+import { deepSetValue, isArray, isNumber, isStr, logInfo, parseSizesInput } from '../src/utils.js';
+import { registerBidder } from '../src/adapters/bidderFactory.js';
+import { BANNER, VIDEO } from '../src/mediaTypes.js';
+import { getBidFloor } from '../libraries/adkernelUtils/adkernelUtils.js';
+import { coppaDataHandler } from '../src/consentHandler.js';
+import { getPageDocument } from '../src/activities/pageDetail.js';
+import { activityParams } from '../src/activities/activityParams.js';
+import { MODULE_TYPE_BIDDER } from '../src/activities/modules.js';
 
 const DEFAULT_ADKERNEL_DSP_DOMAIN = 'tag.adkernel.com';
 const DEFAULT_MIMES = ['video/mp4', 'video/webm', 'application/x-shockwave-flash', 'application/javascript'];
@@ -15,21 +18,21 @@ function isRtbDebugEnabled(refInfo) {
 }
 
 function buildImp(bidRequest) {
-  let imp = {
+  const imp = {
     id: bidRequest.bidId,
     tagid: bidRequest.adUnitCode
   };
   let mediaType;
-  let bannerReq = deepAccess(bidRequest, `mediaTypes.banner`);
-  let videoReq = deepAccess(bidRequest, `mediaTypes.video`);
+  const bannerReq = bidRequest?.mediaTypes?.banner;
+  const videoReq = bidRequest?.mediaTypes?.video;
   if (bannerReq) {
-    let sizes = canonicalizeSizesArray(bannerReq.sizes);
+    const sizes = canonicalizeSizesArray(bannerReq.sizes);
     imp.banner = {
       format: parseSizesInput(sizes)
     };
     mediaType = BANNER;
   } else if (videoReq) {
-    let size = canonicalizeSizesArray(videoReq.playerSize)[0];
+    const size = canonicalizeSizesArray(videoReq.playerSize)[0];
     imp.video = {
       w: size[0],
       h: size[1],
@@ -39,7 +42,7 @@ function buildImp(bidRequest) {
     };
     mediaType = VIDEO;
   }
-  let bidFloor = getBidFloor(bidRequest, mediaType, '*');
+  const bidFloor = getBidFloor(bidRequest, mediaType, '*');
   if (bidFloor) {
     imp.bidfloor = bidFloor;
   }
@@ -59,12 +62,12 @@ function canonicalizeSizesArray(sizes) {
 }
 
 function buildRequestParams(tags, bidderRequest) {
-  let {gdprConsent, uspConsent, refererInfo, ortb2} = bidderRequest;
-  let req = {
+  const { gdprConsent, uspConsent, refererInfo, ortb2 } = bidderRequest;
+  const req = {
     id: bidderRequest.bidderRequestId,
     // TODO: root-level `tid` is not ORTB; is this intentional?
     tid: ortb2?.source?.tid,
-    site: buildSite(refererInfo),
+    site: buildSite(refererInfo, bidderRequest),
     imp: tags
   };
   if (gdprConsent) {
@@ -78,19 +81,19 @@ function buildRequestParams(tags, bidderRequest) {
   if (uspConsent) {
     deepSetValue(req, 'user.us_privacy', uspConsent);
   }
-  if (config.getConfig('coppa')) {
+  if ((bidderRequest?.ortb2?.regs?.coppa === 1 || coppaDataHandler.getCoppa())) {
     deepSetValue(req, 'user.coppa', 1);
   }
   return req;
 }
 
-function buildSite(refInfo) {
+function buildSite(refInfo, bidderRequest) {
   const result = {
     page: refInfo.page,
     secure: ~~(refInfo.page && refInfo.page.startsWith('https')),
     ref: refInfo.ref
-  }
-  let keywords = document.getElementsByTagName('meta')['keywords'];
+  };
+  const keywords = getPageDocument(activityParams(MODULE_TYPE_BIDDER, bidderRequest?.bidderCode || 'adkernelAdn'))?.getElementsByTagName('meta')['keywords'];
   if (keywords && keywords.content) {
     result.keywords = keywords.content;
   }
@@ -98,7 +101,7 @@ function buildSite(refInfo) {
 }
 
 function buildBid(tag) {
-  let bid = {
+  const bid = {
     requestId: tag.impid,
     cpm: tag.bid,
     creativeId: tag.crid,
@@ -159,33 +162,33 @@ export const spec = {
   },
 
   buildRequests: function(bidRequests, bidderRequest) {
-    let dispatch = bidRequests.map(buildImp)
+    const dispatch = bidRequests.map(buildImp)
       .reduce((acc, curr, index) => {
-        let bidRequest = bidRequests[index];
-        let pubId = bidRequest.params.pubId;
-        let host = bidRequest.params.host || DEFAULT_ADKERNEL_DSP_DOMAIN;
+        const bidRequest = bidRequests[index];
+        const pubId = bidRequest.params.pubId;
+        const host = bidRequest.params.host || DEFAULT_ADKERNEL_DSP_DOMAIN;
         acc[host] = acc[host] || {};
         acc[host][pubId] = acc[host][pubId] || [];
         acc[host][pubId].push(curr);
         return acc;
       }, {});
 
-    let requests = [];
+    const requests = [];
     Object.keys(dispatch).forEach(host => {
       Object.keys(dispatch[host]).forEach(pubId => {
-        let request = buildRequestParams(dispatch[host][pubId], bidderRequest);
+        const request = buildRequestParams(dispatch[host][pubId], bidderRequest);
         requests.push({
           method: 'POST',
           url: `https://${host}/tag?account=${pubId}&pb=1${isRtbDebugEnabled(bidderRequest.refererInfo) ? '&debug=1' : ''}`,
           data: JSON.stringify(request)
-        })
+        });
       });
     });
     return requests;
   },
 
   interpretResponse: function(serverResponse) {
-    let response = serverResponse.body;
+    const response = serverResponse.body;
     if (!response.tags) {
       return [];
     }
@@ -213,7 +216,7 @@ function buildSyncs(serverResponses, propName, type) {
   return serverResponses.filter(rps => rps.body && rps.body[propName])
     .map(rsp => rsp.body[propName])
     .reduce((a, b) => a.concat(b), [])
-    .map(syncUrl => ({type: type, url: syncUrl}));
+    .map(syncUrl => ({ type: type, url: syncUrl }));
 }
 
 registerBidder(spec);

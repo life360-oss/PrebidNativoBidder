@@ -1,10 +1,14 @@
-import {logInfo} from '../src/utils.js';
-import {registerBidder} from '../src/adapters/bidderFactory.js';
-import {getStorageManager} from '../src/storageManager.js';
+import { getWinDimensions, logInfo, getParentWindow, getWindowTop } from '../src/utils.js';
+import { registerBidder } from '../src/adapters/bidderFactory.js';
+import { getStorageManager } from '../src/storageManager.js';
+import { getPageDocument } from '../src/activities/pageDetail.js';
+import { activityParams } from '../src/activities/activityParams.js';
+import { MODULE_TYPE_BIDDER } from '../src/activities/modules.js';
 
 /**
  * @typedef {import('../src/adapters/bidderFactory.js').BidRequest} BidRequest
  * @typedef {import('../src/adapters/bidderFactory.js').Bid} Bid
+ * @typedef {import('./invibesBidAdapter.d.ts').InvibesBidParams} InvibesBidParams
  */
 
 const CONSTANTS = {
@@ -14,15 +18,14 @@ const CONSTANTS = {
   SYNC_ENDPOINT: 'https://k.r66net.com/GetUserSync',
   TIME_TO_LIVE: 300,
   DEFAULT_CURRENCY: 'EUR',
-  PREBID_VERSION: 12,
+  PREBID_VERSION: 13,
   METHOD: 'GET',
   INVIBES_VENDOR_ID: 436,
-  USERID_PROVIDERS: ['pubcid', 'pubProvidedId', 'uid2', 'zeotapIdPlus', 'id5id'],
   META_TAXONOMY: ['networkId', 'networkName', 'agencyId', 'agencyName', 'advertiserId', 'advertiserName', 'advertiserDomains', 'brandId', 'brandName', 'primaryCatId', 'secondaryCatIds', 'mediaType'],
   DISABLE_USER_SYNC: true
 };
 
-export const storage = getStorageManager({bidderCode: CONSTANTS.BIDDER_CODE});
+export const storage = getStorageManager({ bidderCode: CONSTANTS.BIDDER_CODE });
 
 export const spec = {
   code: CONSTANTS.BIDDER_CODE,
@@ -53,7 +56,7 @@ registerBidder(spec);
 
 // some state info is required: cookie info, unique user visit id
 const topWin = getTopMostWindow();
-let invibes = topWin.invibes = topWin.invibes || {};
+const invibes = topWin.invibes = topWin.invibes || {};
 invibes.purposes = invibes.purposes || [false, false, false, false, false, false, false, false, false, false, false];
 invibes.legitimateInterests = invibes.legitimateInterests || [false, false, false, false, false, false, false, false, false, false, false];
 invibes.placementBids = invibes.placementBids || [];
@@ -65,7 +68,7 @@ let _customUserSync;
 let _disableUserSyncs;
 
 function updateInfiniteScrollFlag() {
-  const { scrollHeight } = document.documentElement;
+  const { scrollHeight } = getWinDimensions(window).document.documentElement;
 
   if (invibes.originalURL === undefined) {
     invibes.originalURL = window.location.href;
@@ -88,7 +91,7 @@ function isBidRequestValid(bid) {
   if (typeof bid.params !== 'object') {
     return false;
   }
-  let params = bid.params;
+  const params = bid.params;
 
   if (params.placementId == null) {
     return false;
@@ -99,7 +102,7 @@ function isBidRequestValid(bid) {
 
 function getUserSync(syncOptions) {
   if (syncOptions.iframeEnabled) {
-    if (!(_disableUserSyncs == null || _disableUserSyncs == undefined ? CONSTANTS.DISABLE_USER_SYNC : _disableUserSyncs)) {
+    if (!(_disableUserSyncs ?? CONSTANTS.DISABLE_USER_SYNC)) {
       const syncUrl = buildSyncUrl();
       return {
         type: 'iframe',
@@ -113,12 +116,12 @@ function buildRequest(bidRequests, bidderRequest) {
   bidderRequest = bidderRequest || {};
   const _placementIds = [];
   const _adUnitCodes = [];
-  let _customEndpoint, _userId, _domainId;
-  let _ivAuctionStart = Date.now();
+  let _customEndpoint, _domainId;
+  const _ivAuctionStart = Date.now();
   window.invibes = window.invibes || {};
   window.invibes.placementIds = window.invibes.placementIds || [];
 
-  if (isInfiniteScrollPage == false) {
+  if (isInfiniteScrollPage === false) {
     updateInfiniteScrollFlag();
   }
 
@@ -137,25 +140,20 @@ function buildRequest(bidRequests, bidderRequest) {
     _customEndpoint = _customEndpoint || bidRequest.params.customEndpoint;
     _customUserSync = _customUserSync || bidRequest.params.customUserSync;
     _disableUserSyncs = bidRequest?.params?.disableUserSyncs;
-    _userId = _userId || bidRequest.userId;
   });
 
-  invibes.optIn = invibes.optIn || readGdprConsent(bidderRequest.gdprConsent);
+  invibes.optIn = invibes.optIn || readGdprConsent(bidderRequest.gdprConsent, bidderRequest.uspConsent);
 
   invibes.visitId = invibes.visitId || generateRandomId();
 
   const currentQueryStringParams = parseQueryStringParams();
-  let userIdModel = getUserIds(_userId);
-  let bidParamsJson = {
+  const bidParamsJson = {
     placementIds: _placementIds,
     adUnitCodes: _adUnitCodes,
     auctionStartTime: _ivAuctionStart,
     bidVersion: CONSTANTS.PREBID_VERSION
   };
-  if (userIdModel) {
-    bidParamsJson.userId = userIdModel;
-  }
-  let data = {
+  const data = {
     location: getDocumentLocation(bidderRequest),
     videoAdHtmlId: generateRandomId(),
     showFallback: currentQueryStringParams['advs'] === '0',
@@ -166,16 +164,17 @@ function buildRequest(bidRequests, bidderRequest) {
     pcids: Object.keys(invibes.pushedCids).join(','),
 
     vId: invibes.visitId,
-    width: topWin.innerWidth,
-    height: topWin.innerHeight,
+    width: getWinDimensions().innerWidth,
+    height: getWinDimensions().innerHeight,
 
     oi: invibes.optIn,
 
-    kw: keywords,
+    kw: getKeywords(getPageDocument(activityParams(MODULE_TYPE_BIDDER, bidderRequest.bidderCode || CONSTANTS.BIDDER_CODE))),
     purposes: invibes.purposes.toString(),
     li: invibes.legitimateInterests.toString(),
 
     tc: invibes.gdpr_consent,
+    uspc: bidderRequest.uspConsent,
     isLocalStorageEnabled: storage.hasLocalStorage(),
     preventPageViewEvent: preventPageViewEvent,
     isPlacementRefresh: isPlacementRefresh,
@@ -186,17 +185,17 @@ function buildRequest(bidRequests, bidderRequest) {
     data.pageReferrer = bidderRequest.refererInfo.ref.substring(0, 300);
   }
 
-  let hid = invibes.getCookie('handIid');
+  const hid = invibes.getCookie('handIid');
   if (hid) {
     data.handIid = hid;
   }
 
   let lid = readFromLocalStorage('ivbsdid');
   if (!lid) {
-    let str = invibes.getCookie('ivbsdid');
+    const str = invibes.getCookie('ivbsdid');
     if (str) {
       try {
-        let cookieLid = JSON.parse(str);
+        const cookieLid = JSON.parse(str);
         lid = cookieLid.id ? cookieLid.id : cookieLid;
       } catch (e) {
       }
@@ -207,16 +206,16 @@ function buildRequest(bidRequests, bidderRequest) {
   }
 
   const parametersToPassForward = 'videoaddebug,advs,bvci,bvid,istop,trybvid,trybvci'.split(',');
-  for (let key in currentQueryStringParams) {
+  for (const key in currentQueryStringParams) {
     if (currentQueryStringParams.hasOwnProperty(key)) {
-      let value = currentQueryStringParams[key];
+      const value = currentQueryStringParams[key];
       if (parametersToPassForward.indexOf(key) > -1 || /^vs|^invib/i.test(key)) {
         data[key] = value;
       }
     }
   }
 
-  let endpoint = createEndpoint(_customEndpoint, _domainId, _placementIds);
+  const endpoint = createEndpoint(_customEndpoint, _domainId, _placementIds);
 
   preventPageViewEvent = true;
 
@@ -224,7 +223,7 @@ function buildRequest(bidRequests, bidderRequest) {
     method: CONSTANTS.METHOD,
     url: endpoint,
     data: data,
-    options: {withCredentials: true},
+    options: { withCredentials: true },
     // for POST: { contentType: 'application/json', withCredentials: true }
     bidRequests: bidRequests
   };
@@ -266,8 +265,8 @@ function handleResponse(responseObj, bidRequests) {
 
   const bidResponses = [];
   for (let i = 0; i < bidRequests.length; i++) {
-    let bidRequest = bidRequests[i];
-    let usedPlacementId = responseObj.UseAdUnitCode === true
+    const bidRequest = bidRequests[i];
+    const usedPlacementId = responseObj.UseAdUnitCode === true
       ? bidRequest.params.placementId + '_' + bidRequest.adUnitCode
       : bidRequest.params.placementId;
 
@@ -279,20 +278,20 @@ function handleResponse(responseObj, bidRequests) {
     let requestPlacement = null;
     if (responseObj.AdPlacements != null) {
       for (let j = 0; j < responseObj.AdPlacements.length; j++) {
-        let bidModel = responseObj.AdPlacements[j].BidModel;
-        if (bidModel != null && bidModel.PlacementId == usedPlacementId) {
+        const bidModel = responseObj.AdPlacements[j].BidModel;
+        if (bidModel != null && bidModel.PlacementId === usedPlacementId) {
           requestPlacement = responseObj.AdPlacements[j];
           break;
         }
       }
     } else {
-      let bidModel = responseObj.BidModel;
-      if (bidModel != null && bidModel.PlacementId == usedPlacementId) {
+      const bidModel = responseObj.BidModel;
+      if (bidModel != null && bidModel.PlacementId === usedPlacementId) {
         requestPlacement = responseObj;
       }
     }
 
-    let bid = createBid(bidRequest, requestPlacement, responseObj.MultipositionEnabled, usedPlacementId);
+    const bid = createBid(bidRequest, requestPlacement, responseObj.MultipositionEnabled, usedPlacementId);
     if (bid !== null) {
       invibes.placementBids.push(usedPlacementId);
       bidResponses.push(bid);
@@ -308,8 +307,8 @@ function createBid(bidRequest, requestPlacement, multipositionEnabled, usedPlace
     return null;
   }
 
-  let bidModel = requestPlacement.BidModel;
-  let ads = requestPlacement.Ads;
+  const bidModel = requestPlacement.BidModel;
+  const ads = requestPlacement.Ads;
   if (!Array.isArray(ads) || ads.length < 1) {
     if (requestPlacement.AdReason != null) {
       logInfo('Invibes Adapter - No ads ' + requestPlacement.AdReason);
@@ -319,13 +318,13 @@ function createBid(bidRequest, requestPlacement, multipositionEnabled, usedPlace
     return null;
   }
 
-  let ad = ads[0];
-  let size = getBiggerSize(bidRequest.sizes);
+  const ad = ads[0];
+  const size = getBiggerSize(bidRequest.sizes);
 
   if (multipositionEnabled === true) {
     if (Object.keys(invibes.pushedCids).length > 0) {
       if (ad.Blcids != null && ad.Blcids.length > 0) {
-        let blacklistsPushedCids = Object.keys(invibes.pushedCids).some(function(pushedCid) {
+        const blacklistsPushedCids = Object.keys(invibes.pushedCids).some(function(pushedCid) {
           return ad.Blcids.indexOf(parseInt(pushedCid)) > -1;
         });
 
@@ -335,7 +334,7 @@ function createBid(bidRequest, requestPlacement, multipositionEnabled, usedPlace
         }
       }
 
-      let isBlacklisted = Object.keys(invibes.pushedCids).some(function(pushedCid) {
+      const isBlacklisted = Object.keys(invibes.pushedCids).some(function(pushedCid) {
         return invibes.pushedCids[pushedCid].indexOf(ad.Cid) > -1;
       });
       if (isBlacklisted) {
@@ -428,30 +427,16 @@ function getDocumentLocation(bidderRequest) {
   return bidderRequest.refererInfo.page.substring(0, 300);
 }
 
-function getUserIds(bidUserId) {
-  let userId;
-  if (bidUserId) {
-    CONSTANTS.USERID_PROVIDERS.forEach(provider => {
-      if (bidUserId[provider]) {
-        userId = userId || {};
-        userId[provider] = bidUserId[provider];
-      }
-    });
-  }
-
-  return userId;
-}
-
 function parseQueryStringParams() {
   let params = {};
   try {
-    let storedParam = storage.getDataFromLocalStorage('ivbs');
+    const storedParam = storage.getDataFromLocalStorage('ivbs');
     if (storedParam != null) {
       params = JSON.parse(storedParam);
     }
   } catch (e) {
   }
-  let re = /[\\?&]([^=]+)=([^\\?&#]+)/g;
+  const re = /[\\?&]([^=]+)=([^\\?&#]+)/g;
   let m;
   while ((m = re.exec(window.location.href)) != null) {
     if (m.index === re.lastIndex) {
@@ -476,9 +461,9 @@ function getTopMostWindow() {
   let res = window;
 
   try {
-    while (top !== res) {
-      if (res.parent.location.href.length) {
-        res = res.parent;
+    while (getWindowTop() !== res) {
+      if (getParentWindow(res).location.href.length) {
+        res = getParentWindow(res);
       }
     }
   } catch (e) {
@@ -498,7 +483,7 @@ function renderCreative(bidModel) {
 }
 
 function readFromLocalStorage(key) {
-  if (invibes.GdprModuleInstalled && (!invibes.optIn || !invibes.purposes[0])) {
+  if ((invibes.GdprModuleInstalled || invibes.UspModuleInstalled) && (!invibes.optIn || !invibes.purposes[0])) {
     return;
   }
 
@@ -520,7 +505,7 @@ function getCappedCampaignsAsString() {
     return '';
   }
 
-  let loadData = function () {
+  const loadData = function () {
     try {
       return JSON.parse(storage.getDataFromLocalStorage(key)) || {};
     } catch (e) {
@@ -528,16 +513,16 @@ function getCappedCampaignsAsString() {
     }
   };
 
-  let saveData = function (data) {
+  const saveData = function (data) {
     storage.setDataInLocalStorage(key, JSON.stringify(data));
   };
 
-  let clearExpired = function () {
-    let now = new Date().getTime();
-    let data = loadData();
+  const clearExpired = function () {
+    const now = new Date().getTime();
+    const data = loadData();
     let dirty = false;
     Object.keys(data).forEach(function (k) {
-      let exp = data[k][1];
+      const exp = data[k][1];
       if (exp <= now) {
         delete data[k];
         dirty = true;
@@ -548,9 +533,9 @@ function getCappedCampaignsAsString() {
     }
   };
 
-  let getCappedCampaigns = function () {
+  const getCappedCampaigns = function () {
     clearExpired();
-    let data = loadData();
+    const data = loadData();
     return Object.keys(data)
       .filter(function (k) {
         return data.hasOwnProperty(k);
@@ -575,10 +560,10 @@ function buildSyncUrl() {
 
   let did = readFromLocalStorage('ivbsdid');
   if (!did) {
-    let str = invibes.getCookie('ivbsdid');
+    const str = invibes.getCookie('ivbsdid');
     if (str) {
       try {
-        let cookieLid = JSON.parse(str);
+        const cookieLid = JSON.parse(str);
         did = cookieLid.id ? cookieLid.id : cookieLid;
       } catch (e) {
       }
@@ -592,40 +577,35 @@ function buildSyncUrl() {
   return syncUrl;
 }
 
-function readGdprConsent(gdprConsent) {
+function readGdprConsent(gdprConsent, usConsent) {
+  invibes.GdprModuleInstalled = false;
+  invibes.UspModuleInstalled = false;
   if (gdprConsent && gdprConsent.vendorData) {
     invibes.GdprModuleInstalled = true;
     invibes.gdpr_consent = getVendorConsentData(gdprConsent.vendorData);
 
     if (!gdprConsent.vendorData.gdprApplies || gdprConsent.vendorData.hasGlobalConsent) {
-      var index;
-      for (index = 0; index < invibes.purposes.length; ++index) {
-        invibes.purposes[index] = true;
-      }
-
-      for (index = 0; index < invibes.legitimateInterests.length; ++index) {
-        invibes.legitimateInterests[index] = true;
-      }
+      setAllPurposesAndLegitimateInterests(true);
       return 2;
     }
 
-    let purposeConsents = getPurposeConsents(gdprConsent.vendorData);
+    const purposeConsents = getPurposeConsents(gdprConsent.vendorData);
 
     if (purposeConsents == null) {
       return 0;
     }
-    let purposesLength = getPurposeConsentsCounter(gdprConsent.vendorData);
+    const purposesLength = getPurposeConsentsCounter(gdprConsent.vendorData);
 
     if (!tryCopyValueToArray(purposeConsents, invibes.purposes, purposesLength)) {
       return 0;
     }
 
-    let legitimateInterests = getLegitimateInterests(gdprConsent.vendorData);
+    const legitimateInterests = getLegitimateInterests(gdprConsent.vendorData);
     tryCopyValueToArray(legitimateInterests, invibes.legitimateInterests, purposesLength);
 
-    let invibesVendorId = CONSTANTS.INVIBES_VENDOR_ID.toString(10);
-    let vendorConsents = getVendorConsents(gdprConsent.vendorData);
-    let vendorHasLegitimateInterest = getVendorLegitimateInterest(gdprConsent.vendorData)[invibesVendorId] === true;
+    const invibesVendorId = CONSTANTS.INVIBES_VENDOR_ID.toString(10);
+    const vendorConsents = getVendorConsents(gdprConsent.vendorData);
+    const vendorHasLegitimateInterest = getVendorLegitimateInterest(gdprConsent.vendorData)[invibesVendorId] === true;
     if (vendorConsents == null || vendorConsents[invibesVendorId] == null) {
       return 4;
     }
@@ -635,10 +615,27 @@ function readGdprConsent(gdprConsent) {
     }
 
     return 2;
+  } else if (usConsent && usConsent.length > 2) {
+    invibes.UspModuleInstalled = true;
+    if (usConsent[2] === 'N') {
+      setAllPurposesAndLegitimateInterests(true);
+      return 2;
+    }
   }
 
-  invibes.GdprModuleInstalled = false;
+  setAllPurposesAndLegitimateInterests(false);
   return 0;
+}
+
+function setAllPurposesAndLegitimateInterests(value) {
+  var index;
+  for (index = 0; index < invibes.purposes.length; ++index) {
+    invibes.purposes[index] = value;
+  }
+
+  for (index = 0; index < invibes.legitimateInterests.length; ++index) {
+    invibes.legitimateInterests[index] = value;
+  }
 }
 
 function tryCopyValueToArray(value, target, length) {
@@ -650,13 +647,13 @@ function tryCopyValueToArray(value, target, length) {
   }
   if (typeof value === 'object' && value !== null) {
     let i = 0;
-    for (let prop in value) {
+    for (const prop in value) {
       if (i === length) {
         break;
       }
 
       if (value.hasOwnProperty(prop)) {
-        let parsedProp = parseInt(prop);
+        const parsedProp = parseInt(prop);
         if (isNaN(parsedProp)) {
           target[i] = !((value[prop] === false || value[prop] === 'false' || value[prop] == null));
         } else {
@@ -736,12 +733,12 @@ function getVendorLegitimateInterest(vendorData) {
 /// Local domain cookie management =====================
 invibes.Uid = {
   generate: function () {
-    let maxRand = parseInt('zzzzzz', 36)
-    let mkRand = function () {
+    const maxRand = parseInt('zzzzzz', 36);
+    const mkRand = function () {
       return Math.floor(Math.random() * maxRand).toString(36);
     };
-    let rand1 = mkRand();
-    let rand2 = mkRand();
+    const rand1 = mkRand();
+    const rand2 = mkRand();
     return rand1 + rand2;
   }
 };
@@ -751,27 +748,23 @@ invibes.getCookie = function (name) {
     return;
   }
 
-  if (invibes.GdprModuleInstalled && (!invibes.optIn || !invibes.purposes[0])) {
+  if ((invibes.GdprModuleInstalled || invibes.UspModuleInstalled) && (!invibes.optIn || !invibes.purposes[0])) {
     return;
   }
 
   return storage.getCookie(name);
 };
 
-let keywords = (function () {
+function getKeywords(doc) {
+  if (!doc) return '';
   const cap = 300;
-  let headTag = document.getElementsByTagName('head')[0];
-  let metaTag = headTag ? headTag.getElementsByTagName('meta') : [];
+  const headTag = doc.getElementsByTagName('head')[0];
+  const metaTag = headTag ? headTag.getElementsByTagName('meta') : [];
 
   function parse(str, cap) {
     let parsedStr = str.replace(/[<>~|\\"`!@#$%^&*()=+?]/g, '');
-
-    function onlyUnique(value, index, self) {
-      return value !== '' && self.indexOf(value) === index;
-    }
-
     let words = parsedStr.split(/[\s,;.:]+/);
-    let uniqueWords = words.filter(onlyUnique);
+    let uniqueWords = Array.from(new Set(words.filter(word => word)));
     parsedStr = '';
 
     for (let i = 0; i < uniqueWords.length; i++) {
@@ -790,7 +783,7 @@ let keywords = (function () {
   function gt(cap, prefix) {
     cap = cap || 300;
     prefix = prefix || '';
-    let title = document.title || headTag
+    const title = doc.title || headTag
       ? headTag.getElementsByTagName('title')[0]
         ? headTag.getElementsByTagName('title')[0].innerHTML
         : ''
@@ -807,7 +800,7 @@ let keywords = (function () {
 
     for (let i = 0; i < metaTag.length; i++) {
       if (metaTag[i].name && metaTag[i].name.toLowerCase() === metaName.toLowerCase()) {
-        let kw = prefix + ',' + metaTag[i].content || '';
+        const kw = prefix + ',' + metaTag[i].content || '';
         return parse(kw, cap);
       } else if (metaTag[i].name && metaTag[i].name.toLowerCase().indexOf(metaName.toLowerCase()) > -1) {
         fallbackKw = prefix + ',' + metaTag[i].content || '';
@@ -825,7 +818,7 @@ let keywords = (function () {
     }
   }
   return kw;
-}());
+}
 
 // ======================
 

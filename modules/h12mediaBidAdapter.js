@@ -1,5 +1,9 @@
-import { inIframe, logError, logMessage, deepAccess } from '../src/utils.js';
+import { getElementStyle } from '../libraries/elementStyle/elementStyle.js';
+import { inIframe, logError, deepAccess, getWinDimensions, getFrameElement, getParentWindow, getWindowTop } from '../src/utils.js';
 import { registerBidder } from '../src/adapters/bidderFactory.js';
+import { getBoundingClientRect } from '../libraries/boundingClientRect/boundingClientRect.js';
+import { getViewportSize } from '../libraries/viewport/viewport.js';
+import { getAdUnitElement } from '../src/utils/adUnits.js';
 const BIDDER_CODE = 'h12media';
 const DEFAULT_URL = 'https://bidder.h12-media.com/prebid/';
 const DEFAULT_CURRENCY = 'USD';
@@ -28,15 +32,15 @@ export const spec = {
         pubsubid = '';
       }
       const pubcontainerid = bidderParams.pubcontainerid;
-      const adUnitElement = document.getElementById(pubcontainerid || bidRequest.adUnitCode);
+      const adUnitElement = pubcontainerid ? document.getElementById(pubcontainerid) : getAdUnitElement(bidRequest);
       const ishidden = !isVisible(adUnitElement);
       const framePos = getFramePos();
       const coords = isiframe ? {
         x: framePos[0],
         y: framePos[1],
       } : {
-        x: adUnitElement && adUnitElement.getBoundingClientRect().x,
-        y: adUnitElement && adUnitElement.getBoundingClientRect().y,
+        x: adUnitElement && getBoundingClientRect(adUnitElement).x,
+        y: adUnitElement && getBoundingClientRect(adUnitElement).y,
       };
 
       const bidrequest = {
@@ -53,18 +57,10 @@ export const spec = {
         pubcontainerid,
       };
 
-      let windowTop;
-      try {
-        windowTop = window.top;
-      } catch (e) {
-        logMessage(e);
-        windowTop = window;
-      }
-
       return {
         method: 'POST',
         url: requestUrl,
-        options: {withCredentials: true},
+        options: { withCredentials: true },
         data: {
           gdpr: !!deepAccess(bidderRequest, 'gdprConsent.gdprApplies', false),
           gdpr_cs: deepAccess(bidderRequest, 'gdprConsent.consentString', ''),
@@ -75,7 +71,6 @@ export const spec = {
           refererUrl: deepAccess(bidderRequest, 'refererInfo.ref', window.document.referrer),
           isiframe,
           version: '$prebid.version$',
-          ExtUserIDs: bidRequest.userId,
           visitorInfo: {
             localTime: getLocalDateFormatted(),
             dayOfWeek: new Date().getDay(),
@@ -83,8 +78,8 @@ export const spec = {
             screenHeight: screenSize[1],
             docWidth: docSize[0],
             docHeight: docSize[1],
-            scrollbarx: windowTop.scrollX,
-            scrollbary: windowTop.scrollY,
+            scrollbarx: getWinDimensions().scrollX,
+            scrollbary: getWinDimensions().scrollY,
           },
           bidrequest,
         },
@@ -93,7 +88,7 @@ export const spec = {
   },
 
   interpretResponse: function(serverResponse, bidRequests) {
-    let bidResponses = [];
+    const bidResponses = [];
     try {
       const serverBody = serverResponse.body;
       if (serverBody) {
@@ -141,7 +136,7 @@ export const spec = {
         .replace('{gdpr_cs}', gdprConsent.consentString)
         .replace('{usp}', uspApplies)
         .replace('{usp_cs}', uspString);
-    }
+    };
 
     serverResponses.forEach(serverResponse => {
       const userSyncUrls = serverResponse.body.usersync || [];
@@ -158,16 +153,16 @@ export const spec = {
             url: userSyncUrlProcess(sync.url),
           });
         }
-      })
+      });
     });
 
     return syncs;
   },
-}
+};
 
 function getContext(elem) {
   try {
-    return elem && window.document.body.contains(elem) ? window : (window.top.document.body.contains(elem) ? top : undefined);
+    return elem && window.document.body.contains(elem) ? window : (getWindowTop().document.body.contains(elem) ? getWindowTop() : undefined);
   } catch (e) {
     return undefined;
   }
@@ -179,7 +174,7 @@ function isDefined(val) {
 
 function getIsHidden(elem) {
   let lastElem = elem;
-  let elemHidden = false;
+  let elemHidden;
   let m;
   m = 0;
 
@@ -187,8 +182,8 @@ function getIsHidden(elem) {
     m = m + 1;
     try {
       if (
-        getContext(elem).getComputedStyle(lastElem).getPropertyValue('display') === 'none' ||
-        getContext(elem).getComputedStyle(lastElem).getPropertyValue('visibility') === 'hidden'
+        getElementStyle(lastElem, getContext(elem)).display === 'none' ||
+        getElementStyle(lastElem, getContext(elem)).visibility === 'hidden'
       ) {
         return true;
       } else {
@@ -208,8 +203,7 @@ function isVisible(element) {
 
 function getClientDimensions() {
   try {
-    const t = window.top.innerWidth || window.top.document.documentElement.clientWidth || window.top.document.body.clientWidth;
-    const e = window.top.innerHeight || window.top.document.documentElement.clientHeight || window.top.document.body.clientHeight;
+    const { width: t, height: e } = getViewportSize();
     return [Math.round(t), Math.round(e)];
   } catch (i) {
     return [0, 0];
@@ -218,10 +212,12 @@ function getClientDimensions() {
 
 function getDocumentDimensions() {
   try {
-    const D = window.top.document;
-    return [D.body.offsetWidth, Math.max(D.body.scrollHeight, D.documentElement.scrollHeight, D.body.offsetHeight, D.documentElement.offsetHeight, D.body.clientHeight, D.documentElement.clientHeight)]
+    const { document: { documentElement, body } } = getWinDimensions();
+    const width = body.clientWidth;
+    const height = Math.max(body.scrollHeight, body.offsetHeight, documentElement.clientHeight, documentElement.scrollHeight, documentElement.offsetHeight);
+    return [width, height];
   } catch (t) {
-    return [-1, -1]
+    return [-1, -1];
   }
 }
 
@@ -240,13 +236,13 @@ function getFramePos() {
     m = m + 1;
     try {
       if (m > 1) {
-        t = t.parent
+        t = getParentWindow(t);
       }
-      frmLeft = frmLeft + t.frameElement.getBoundingClientRect().left;
-      frmTop = frmTop + t.frameElement.getBoundingClientRect().top;
+      frmLeft = frmLeft + getBoundingClientRect(getFrameElement(t)).left;
+      frmTop = frmTop + getBoundingClientRect(getFrameElement(t)).top;
     } catch (o) { /* keep looping */
     }
-  } while ((m < 100) && (t.parent !== t.self))
+  } while ((m < 100) && (getParentWindow(t) !== t.self));
 
   return [frmLeft, frmTop];
 }

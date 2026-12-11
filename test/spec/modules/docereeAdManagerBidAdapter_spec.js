@@ -1,6 +1,7 @@
 import { expect } from 'chai';
-import { spec, getPayload } from '../../../modules/docereeAdManagerBidAdapter.js';
+import { spec, getPayload, getPageUrl } from '../../../modules/docereeAdManagerBidAdapter.js';
 import { config } from '../../../src/config.js';
+import * as utils from '../../../src/utils.js';
 
 describe('docereeadmanager', function () {
   config.setConfig({
@@ -17,7 +18,6 @@ describe('docereeadmanager', function () {
           city: '',
           state: '',
           zipcode: '',
-          hashedNPI: '',
           hashedhcpid: '',
           hashedemail: '',
           hashedmobile: '',
@@ -73,6 +73,10 @@ describe('docereeadmanager', function () {
     it('Returns valid URL', function () {
       expect(serverRequest.url).to.equal('https://dai.doceree.com/drs/quest');
     });
+    it('does not set a contentType, so no CORS preflight is triggered', function () {
+      expect(serverRequest.options?.contentType).to.be.undefined;
+      expect(serverRequest.options.withCredentials).to.equal(true);
+    });
   });
   describe('interpretResponse', function () {
     it('Should interpret banner response', function () {
@@ -95,9 +99,9 @@ describe('docereeadmanager', function () {
           },
         },
       };
-      let bannerResponses = spec.interpretResponse(banner);
+      const bannerResponses = spec.interpretResponse(banner);
       expect(bannerResponses).to.be.an('array').that.is.not.empty;
-      let dataItem = bannerResponses[0];
+      const dataItem = bannerResponses[0];
       expect(dataItem).to.have.all.keys(
         'requestId',
         'cpm',
@@ -123,10 +127,71 @@ describe('docereeadmanager', function () {
       expect(dataItem.meta.advertiserDomains).to.be.an('array').that.is.not
         .empty;
     });
+
+    it('should return no bids for a no-bid response (cpm 0)', function () {
+      const noBid = {
+        body: {
+          requestId: '5f67c326-b056-4f32-9498-8a760dcba439',
+          cpm: 0.0,
+          width: 0,
+          height: 0,
+          ttl: 30,
+          netRevenue: false,
+          meta: {},
+          isDisplay: 0,
+        },
+      };
+      expect(spec.interpretResponse(noBid)).to.be.an('array').that.is.empty;
+    });
+
+    it('should return no bids when the creative is missing, even with a price', function () {
+      const noCreative = {
+        body: {
+          requestId: '123',
+          cpm: 2.5,
+          currency: 'USD',
+          width: 300,
+          height: 250,
+          ttl: 30,
+          creativeId: 'c-1',
+          meta: {},
+        },
+      };
+      expect(spec.interpretResponse(noCreative)).to.be.an('array').that.is.empty;
+    });
+
+    it('should return no bids for an empty response body', function () {
+      expect(spec.interpretResponse({ body: '' })).to.be.an('array').that.is.empty;
+      expect(spec.interpretResponse({})).to.be.an('array').that.is.empty;
+    });
+
+    it('should not throw when meta is missing on a valid bid', function () {
+      const bid = {
+        body: {
+          cpm: 1.5,
+          currency: 'USD',
+          width: 300,
+          height: 250,
+          ad: '<div>ad</div>',
+          creativeId: 'c-1',
+          requestId: '123',
+        },
+      };
+      const responses = spec.interpretResponse(bid);
+      expect(responses).to.have.lengthOf(1);
+      expect(responses[0].meta.advertiserDomains).to.deep.equal([]);
+    });
   });
 
-  describe('payload', function() {
-    it('should return payload with the correct data', function() {
+  describe('getPageUrl', function () {
+    it('should return an url string', function () {
+      const result = getPageUrl();
+      expect(result).to.equal(utils.getWindowSelf().location.href);
+    });
+  });
+
+  describe('payload', function () {
+    it('should return payload with the correct data', function () {
       const data = {
         userId: 'xxxxx',
         email: 'xxxx@mail.com',
@@ -138,7 +203,6 @@ describe('docereeadmanager', function () {
         city: 'Xxxxx',
         state: 'Xxxxxx',
         zipcode: 'XXXXXX',
-        hashedNPI: 'xxxxxx',
         hashedhcpid: 'xxxxxxx',
         hashedemail: 'xxxxxxx',
         hashedmobile: 'xxxxxxx',
@@ -147,9 +211,17 @@ describe('docereeadmanager', function () {
         dob: 'xx-xx-xxxx',
         platformUid: 'Xx.xxx.xxxxxx',
         mobile: 'XXXXXXXXXX',
-      }
-      bid = {...bid, params: {...bid.params, placementId: 'DOC-19-1'}}
-      const payload = getPayload(bid, data);
+        userconsent: 1
+      };
+      bid = { ...bid, params: { ...bid.params, placementId: 'DOC-19-1' } };
+      const buildRequests = {
+        gdprConsent: {
+          consentString: 'COwK6gaOwK6gaFmAAAENAPCAAAAAAAAAAAAAAAAAAAAA.IFoEUQQgAIQwgIwQABAEAAAAOIAACAIAAAAQAIAgEAACEAAAAAgAQBAAAAAAAGBAAgAAAAAAAFAAECAAAgAAQARAEQAAAAAJAAIAAgAAAYQEAAAQmAgBC3ZAYzUw',
+          gdprApplies: false
+        }
+      };
+      const payload = getPayload(bid, data, buildRequests);
+
       const payloadData = payload.data;
       expect(payloadData).to.have.all.keys(
         'userid',
@@ -162,7 +234,6 @@ describe('docereeadmanager', function () {
         'city',
         'state',
         'zipcode',
-        'hashedNPI',
         'pb',
         'adunit',
         'requestId',
@@ -172,9 +243,10 @@ describe('docereeadmanager', function () {
         'country',
         'organization',
         'dob',
-        'userconsent',
+        'upref',
         'mobile',
-        'pageurl'
+        'pageurl',
+        'consent'
       );
       expect(payloadData.userid).to.equal('Xx.xxx.xxxxxx');
       expect(payloadData.email).to.equal('xxxx@mail.com');
@@ -186,9 +258,8 @@ describe('docereeadmanager', function () {
       expect(payloadData.city).to.equal('Xxxxx');
       expect(payloadData.state).to.equal('Xxxxxx');
       expect(payloadData.zipcode).to.equal('XXXXXX');
-      expect(payloadData.hashedNPI).to.equal('xxxxxx');
       expect(payloadData.pb).to.equal(1);
-      expect(payloadData.userconsent).to.equal(1);
+      expect(payloadData.upref).to.equal(1);
       expect(payloadData.dob).to.equal('xx-xx-xxxx');
       expect(payloadData.organization).to.equal('Xxxxxx');
       expect(payloadData.country).to.equal('Xxxxxx');
@@ -198,7 +269,9 @@ describe('docereeadmanager', function () {
       expect(payloadData.requestId).to.equal('testing');
       expect(payloadData.mobile).to.equal('XXXXXXXXXX');
       expect(payloadData.adunit).to.equal('DOC-19-1');
-      expect(payloadData.pageurl).to.equal('xxxxxx.com/xxxx');
-    })
-  })
+      expect(payloadData.pageurl).to.equal(window.location.href);
+      expect(payloadData.consent.gdprstr).to.equal('COwK6gaOwK6gaFmAAAENAPCAAAAAAAAAAAAAAAAAAAAA.IFoEUQQgAIQwgIwQABAEAAAAOIAACAIAAAAQAIAgEAACEAAAAAgAQBAAAAAAAGBAAgAAAAAAAFAAECAAAgAAQARAEQAAAAAJAAIAAgAAAYQEAAAQmAgBC3ZAYzUw');
+      expect(payloadData.consent.gdpr).to.equal(0);
+    });
+  });
 });

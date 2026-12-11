@@ -1,11 +1,9 @@
 import { expect } from 'chai';
 import { spec } from 'modules/gammaBidAdapter.js';
-import { newBidder } from 'src/adapters/bidderFactory.js';
+import sinon from 'sinon';
 
 describe('gammaBidAdapter', function() {
-  const adapter = newBidder(spec);
-
-  let bid = {
+  const bid = {
     'bidder': 'gamma',
     'params': {
       siteId: '1398219351',
@@ -20,7 +18,7 @@ describe('gammaBidAdapter', function() {
     'bidderRequestId': '19c0c1efdf37e7',
     'auctionId': '61466567-d482-4a16-96f0-fe5f25ffbdf1',
   };
-  let bidArray = [bid];
+  const bidArray = [bid];
 
   describe('isBidRequestValid', () => {
     it('should return true when required params found', () => {
@@ -28,7 +26,7 @@ describe('gammaBidAdapter', function() {
     });
 
     it('should return false when require params are not passed', () => {
-      let invalidBid = Object.assign({}, bid);
+      const invalidBid = Object.assign({}, bid);
       invalidBid.params = {};
       expect(spec.isBidRequestValid(invalidBid)).to.equal(false);
     });
@@ -47,6 +45,91 @@ describe('gammaBidAdapter', function() {
         expect(requestItem.method).to.equal('GET');
         expect(requestItem.url).to.match(new RegExp(`hb.gammaplatform.com`));
       });
+    });
+  });
+
+  describe('buildRequests endpoint selection', () => {
+    const HOSTS = {
+      SGP: 'https://hb.gammaplatform.com',
+      JPN: 'https://hb-jp.gammaplatform.com',
+      US_WEST: 'https://hb-us.gammaplatform.com',
+      US_EAST: 'https://hb-us-east.gammaplatform.com',
+      EU: 'https://hb-eu.gammaplatform.com'
+    };
+    let stub;
+
+    const makeBid = (region) => ({
+      bidder: 'gamma',
+      params: Object.assign({ siteId: '1398219351', zoneId: '1398219417' }, region ? { region } : {}),
+      adUnitCode: 'adunit-code',
+      sizes: [[300, 250]],
+      bidId: '23beaa6af6cdde',
+      bidderRequestId: '19c0c1efdf37e7',
+      auctionId: '61466567-d482-4a16-96f0-fe5f25ffbdf1'
+    });
+    const urlFor = (region) => spec.buildRequests([makeBid(region)])[0].url;
+    const stubTimeZone = (timeZone) => {
+      stub = sinon.stub(Intl, 'DateTimeFormat').returns({
+        resolvedOptions: () => ({ timeZone })
+      });
+    };
+
+    afterEach(() => {
+      if (stub) {
+        stub.restore();
+        stub = null;
+      }
+    });
+
+    Object.keys(HOSTS).forEach((region) => {
+      it(`should use ${region} endpoint when region param is set`, () => {
+        stubTimeZone('Europe/Warsaw');
+        expect(urlFor(region)).to.match(new RegExp('^' + HOSTS[region].replace(/\./g, '\\.') + '/adx/request'));
+      });
+    });
+
+    ['America/New_York', 'America/Toronto', 'America/Detroit', 'America/Indiana/Indianapolis'].forEach((tz) => {
+      it(`should use US_EAST endpoint for Eastern timezone ${tz}`, () => {
+        stubTimeZone(tz);
+        expect(urlFor()).to.have.string(HOSTS.US_EAST + '/adx/request');
+      });
+    });
+
+    ['America/Los_Angeles', 'America/Chicago', 'America/Denver', 'America/Sao_Paulo'].forEach((tz) => {
+      it(`should use US_WEST endpoint for other American timezone ${tz}`, () => {
+        stubTimeZone(tz);
+        expect(urlFor()).to.have.string(HOSTS.US_WEST + '/adx/request');
+      });
+    });
+
+    it('should use EU endpoint for Europe timezones', () => {
+      stubTimeZone('Europe/Berlin');
+      expect(urlFor()).to.have.string(HOSTS.EU + '/adx/request');
+    });
+
+    it('should use JPN endpoint for Australia timezones', () => {
+      stubTimeZone('Australia/Sydney');
+      expect(urlFor()).to.have.string(HOSTS.JPN + '/adx/request');
+    });
+
+    it('should use SGP endpoint for Asia timezones', () => {
+      stubTimeZone('Asia/Singapore');
+      expect(urlFor()).to.have.string(HOSTS.SGP + '/adx/request');
+    });
+
+    it('should fall back to SGP endpoint for unknown timezones', () => {
+      stubTimeZone('Africa/Cairo');
+      expect(urlFor()).to.have.string(HOSTS.SGP + '/adx/request');
+    });
+
+    it('should fall back to SGP endpoint when timezone cannot be resolved', () => {
+      stub = sinon.stub(Intl, 'DateTimeFormat').throws(new Error('Timezone error'));
+      expect(urlFor()).to.have.string(HOSTS.SGP + '/adx/request');
+    });
+
+    it('should ignore an unknown region param and select by timezone', () => {
+      stubTimeZone('America/New_York');
+      expect(urlFor('BOGUS')).to.have.string(HOSTS.US_EAST + '/adx/request');
     });
   });
 
@@ -76,10 +159,10 @@ describe('gammaBidAdapter', function() {
           }]
         }
       };
-    })
+    });
 
     it('should get the correct bid response', () => {
-      let expectedResponse = [{
+      const expectedResponse = [{
         'requestId': '23beaa6af6cdde',
         'cpm': 0.45,
         'width': 300,
@@ -90,17 +173,17 @@ describe('gammaBidAdapter', function() {
         'netRevenue': true,
         'ttl': 300,
         'ad': '<!-- adtag -->',
-        'meta': {'advertiserDomains': ['testdomain.com']}
+        'meta': { 'advertiserDomains': ['testdomain.com'] }
       }];
-      let result = spec.interpretResponse(serverResponse);
+      const result = spec.interpretResponse(serverResponse);
       expect(Object.keys(result)).to.deep.equal(Object.keys(expectedResponse));
     });
 
     it('handles empty bid response', () => {
-      let response = {
+      const response = {
         body: {}
       };
-      let result = spec.interpretResponse(response);
+      const result = spec.interpretResponse(response);
       expect(result.length).to.equal(0);
     });
   });

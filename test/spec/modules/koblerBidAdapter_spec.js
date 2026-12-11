@@ -1,33 +1,20 @@
-import {expect} from 'chai';
-import {spec} from 'modules/koblerBidAdapter.js';
-import {newBidder} from 'src/adapters/bidderFactory.js';
-import {config} from 'src/config.js';
+import { expect } from 'chai';
+import { spec } from 'modules/koblerBidAdapter.js';
+import { newBidder } from 'src/adapters/bidderFactory.js';
+import { config } from 'src/config.js';
 import * as utils from 'src/utils.js';
-import {getRefererInfo} from 'src/refererDetection.js';
+import { getUnredactedRefererInfo } from 'src/refererDetection.js';
+import * as refererDetection from 'src/refererDetection.js';
+import { setConfig as setCurrencyConfig } from '../../../modules/currency.js';
+import { addFPDToBidderRequest } from '../../helpers/fpd.js';
 
-function createBidderRequest(auctionId, timeout, pageUrl, addGdprConsent) {
-  const gdprConsent = addGdprConsent ? {
+function createBidderRequest(auctionId, timeout, pageUrl, gdprVendorData = {}, pageViewId) {
+  const gdprConsent = {
     consentString: 'BOtmiBKOtmiBKABABAENAFAAAAACeAAA',
     apiVersion: 2,
-    vendorData: {
-      purpose: {
-        consents: {
-          1: false,
-          2: true,
-          3: false
-        }
-      },
-      publisher: {
-        restrictions: {
-          '2': {
-            // require consent
-            '11': 1
-          }
-        }
-      }
-    },
+    vendorData: gdprVendorData,
     gdprApplies: true
-  } : {};
+  };
   return {
     bidderRequestId: 'mock-uuid',
     auctionId: auctionId || 'c1243d83-0bed-4fdb-8c76-42b456be17d0',
@@ -35,13 +22,14 @@ function createBidderRequest(auctionId, timeout, pageUrl, addGdprConsent) {
     refererInfo: {
       page: pageUrl || 'example.com'
     },
-    gdprConsent: gdprConsent
+    gdprConsent: gdprConsent,
+    pageViewId
   };
 }
 
-function createValidBidRequest(params, bidId, sizes) {
+function createValidBidRequest(params, bidId, sizes, adUnitCode) {
   const validBidRequest = {
-    adUnitCode: 'adunit-code',
+    adUnitCode: adUnitCode || 'adunit-code',
     bidId: bidId || '22c4871113f461',
     bidder: 'kobler',
     bidderRequestId: '15246a574e859f',
@@ -64,11 +52,11 @@ describe('KoblerAdapter', function () {
   let sandbox;
 
   beforeEach(() => {
-    sandbox = sinon.sandbox.create();
+    sandbox = sinon.createSandbox();
   });
 
   afterEach(() => {
-    sandbox.restore()
+    sandbox.restore();
   });
 
   describe('inherited functions', function () {
@@ -245,6 +233,56 @@ describe('KoblerAdapter', function () {
       expect(openRtbRequest.site.page).to.be.equal(testUrl);
     });
 
+    it('should not set a contentType, so no CORS preflight is triggered', function () {
+      const validBidRequests = [createValidBidRequest()];
+      const bidderRequest = createBidderRequest();
+
+      const result = spec.buildRequests(validBidRequests, bidderRequest);
+
+      expect(result.options?.contentType).to.be.undefined;
+    });
+
+    it('should handle missing consent from bidder request', function () {
+      const testUrl = 'kobler.no';
+      const auctionId = 'f3d41a92-104a-4ff7-8164-29197cfbf4af';
+      const timeout = 5000;
+      const validBidRequests = [createValidBidRequest()];
+      const bidderRequest = createBidderRequest(auctionId, timeout, testUrl, {
+        purpose: {
+          consents: {
+            1: false,
+            2: false
+          }
+        }
+      });
+
+      const result = spec.buildRequests(validBidRequests, bidderRequest);
+      const openRtbRequest = JSON.parse(result.data);
+
+      expect(openRtbRequest.tmax).to.be.equal(timeout);
+      expect(openRtbRequest.id).to.exist;
+      expect(openRtbRequest.site.page).to.be.equal(testUrl);
+      expect(openRtbRequest.ext.kobler.tcf_purpose_2_given).to.be.equal(false);
+      expect(openRtbRequest.ext.kobler.tcf_purpose_3_given).to.be.equal(false);
+    });
+
+    it('should reuse the same page view ID on subsequent calls', function () {
+      const testUrl = 'kobler.no';
+      const auctionId1 = '8319af54-9795-4642-ba3a-6f57d6ff9100';
+      const auctionId2 = 'e19f2d0c-602d-4969-96a1-69a22d483f47';
+      const pageViewId1 = '2949ce3c-2c4d-4b96-9ce0-8bf5aa0bb416';
+      const pageViewId2 = '6c449b7d-c9b0-461d-8cc7-ce0a8da58349';
+      const timeout = 5000;
+      const validBidRequests = [createValidBidRequest()];
+      const bidderRequest1 = createBidderRequest(auctionId1, timeout, testUrl, {}, pageViewId1);
+      const bidderRequest2 = createBidderRequest(auctionId2, timeout, testUrl, {}, pageViewId2);
+
+      const openRtbRequest1 = JSON.parse(spec.buildRequests(validBidRequests, bidderRequest1).data);
+      expect(openRtbRequest1.ext.kobler.page_view_id).to.be.equal(pageViewId1);
+      const openRtbRequest2 = JSON.parse(spec.buildRequests(validBidRequests, bidderRequest2).data);
+      expect(openRtbRequest2.ext.kobler.page_view_id).to.be.equal(pageViewId2);
+    });
+
     it('should read data from valid bid requests', function () {
       const firstSize = [400, 800];
       const secondSize = [450, 950];
@@ -333,6 +371,20 @@ describe('KoblerAdapter', function () {
       expect(openRtbRequest.test).to.be.equal(0);
     });
 
+    it('should fall back to refererInfo.frameLocation, not the browser, when refererInfo has no page', function () {
+      const validBidRequests = [createValidBidRequest()];
+      const bidderRequest = createBidderRequest();
+      bidderRequest.refererInfo = { page: null, topmostLocation: 'https://topmost.example/article.html', frameLocation: 'https://frame.example/ad.html' };
+
+      let openRtbRequest = JSON.parse(spec.buildRequests(validBidRequests, bidderRequest).data);
+      expect(openRtbRequest.site.page).to.be.equal('https://frame.example/ad.html');
+
+      bidderRequest.refererInfo = { page: null, frameLocation: null };
+      openRtbRequest = JSON.parse(spec.buildRequests(validBidRequests, bidderRequest).data);
+      expect(openRtbRequest.site.page).to.not.equal(window.location.href);
+      expect(openRtbRequest.site.page == null).to.be.true;
+    });
+
     it('should read floorPrice from valid bid requests', function () {
       const floorPrice = 4.343;
       const validBidRequests = [
@@ -392,16 +444,16 @@ describe('KoblerAdapter', function () {
           if (utils.isArray(params.size) && params.size[0] === 580 && params.size[1] === 400) {
             floorPrice = floorPriceFor580x400;
           } else if (params.size === '*') {
-            floorPrice = floorPriceForAnySize
+            floorPrice = floorPriceForAnySize;
           } else {
-            floorPrice = 0
+            floorPrice = 0;
           }
           return {
             currency: params.currency,
             floor: floorPrice
-          }
-        }
-      })
+          };
+        };
+      });
       const bidderRequest = createBidderRequest();
 
       const result = spec.buildRequests(validBidRequests, bidderRequest);
@@ -414,7 +466,27 @@ describe('KoblerAdapter', function () {
       expect(openRtbRequest.imp[1].bidfloor).to.be.equal(floorPriceForAnySize);
     });
 
+    it('should read user agent from ortb2 and derive device type from it', function () {
+      const bidderRequest = createBidderRequest();
+      const expectedDeviceTypes = {
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1': 4,
+        'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1': 5,
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36': 2
+      };
+
+      Object.entries(expectedDeviceTypes).forEach(([ua, devicetype]) => {
+        const validBidRequest = createValidBidRequest();
+        validBidRequest.ortb2 = { device: { ua } };
+
+        const openRtbRequest = JSON.parse(spec.buildRequests([validBidRequest], bidderRequest).data);
+
+        expect(openRtbRequest.device.ua).to.be.equal(ua);
+        expect(openRtbRequest.device.devicetype).to.be.equal(devicetype);
+      });
+    });
+
     it('should create whole OpenRTB request', function () {
+      const pageViewId = 'aa9f0b20-a642-4d0e-acb5-e35805253ef7';
       const validBidRequests = [
         createValidBidRequest(
           {
@@ -422,7 +494,8 @@ describe('KoblerAdapter', function () {
             dealIds: ['623472534328234']
           },
           '953ee65d-d18a-484f-a840-d3056185a060',
-          [[400, 600]]
+          [[400, 600]],
+          'ad-unit-1'
         ),
         createValidBidRequest(
           {
@@ -430,19 +503,40 @@ describe('KoblerAdapter', function () {
             dealIds: ['92368234753283', '263845832942']
           },
           '8320bf79-9d90-4a17-87c6-5d505706a921',
-          [[400, 500], [200, 250], [300, 350]]
+          [[400, 500], [200, 250], [300, 350]],
+          'ad-unit-2'
         ),
         createValidBidRequest(
           undefined,
           'd0de713b-32e3-4191-a2df-a007f08ffe72',
-          [[800, 900]]
+          [[800, 900]],
+          'ad-unit-3'
         )
       ];
+      validBidRequests[0].ortb2 = { device: { ua: 'test-user-agent' } };
+      validBidRequests[0].ortb2Imp = { ext: { gpid: '/1234/ad-unit-1' } };
       const bidderRequest = createBidderRequest(
         '9ff580cf-e10e-4b66-add7-40ac0c804e21',
         4500,
         'bid.kobler.no',
-        true
+        {
+          purpose: {
+            consents: {
+              1: false,
+              2: true,
+              3: false
+            }
+          },
+          publisher: {
+            restrictions: {
+              '2': {
+                // require consent
+                '11': 1
+              }
+            }
+          }
+        },
+        pageViewId
       );
 
       const result = spec.buildRequests(validBidRequests, bidderRequest);
@@ -474,6 +568,12 @@ describe('KoblerAdapter', function () {
                   id: '623472534328234'
                 }
               ]
+            },
+            ext: {
+              gpid: '/1234/ad-unit-1',
+              prebid: {
+                adunitcode: 'ad-unit-1'
+              }
             }
           },
           {
@@ -507,6 +607,11 @@ describe('KoblerAdapter', function () {
                   id: '263845832942'
                 }
               ]
+            },
+            ext: {
+              prebid: {
+                adunitcode: 'ad-unit-2'
+              }
             }
           },
           {
@@ -523,11 +628,17 @@ describe('KoblerAdapter', function () {
             },
             bidfloor: 0,
             bidfloorcur: 'USD',
-            pmp: {}
+            pmp: {},
+            ext: {
+              prebid: {
+                adunitcode: 'ad-unit-3'
+              }
+            }
           }
         ],
         device: {
-          devicetype: 2
+          devicetype: 2,
+          ua: 'test-user-agent'
         },
         site: {
           page: 'bid.kobler.no'
@@ -536,7 +647,8 @@ describe('KoblerAdapter', function () {
         ext: {
           kobler: {
             tcf_purpose_2_given: true,
-            tcf_purpose_3_given: false
+            tcf_purpose_3_given: false,
+            page_view_id: pageViewId
           }
         }
       };
@@ -550,7 +662,7 @@ describe('KoblerAdapter', function () {
       const responseWithEmptyBody = {
         body: undefined
       };
-      const bids = spec.interpretResponse(responseWithEmptyBody)
+      const bids = spec.interpretResponse(responseWithEmptyBody);
 
       expect(bids.length).to.be.equal(0);
     });
@@ -571,6 +683,7 @@ describe('KoblerAdapter', function () {
                   price: 7.981,
                   nurl: 'https://atag.essrtb.com/serve/prebid_win_notification?payload=sdhfusdaobfadslf234324&sp=${AUCTION_PRICE}&sp_cur=${AUCTION_PRICE_CURRENCY}&asp=${AD_SERVER_PRICE}&asp_cur=${AD_SERVER_PRICE_CURRENCY}',
                   crid: 'edea9b03-3a57-41aa-9c00-abd673e22006',
+                  cid: '572',
                   dealid: '',
                   w: 320,
                   h: 250,
@@ -585,6 +698,7 @@ describe('KoblerAdapter', function () {
                   nurl: 'https://atag.essrtb.com/serve/prebid_win_notification?payload=nbashgufvishdafjk23432&sp=${AUCTION_PRICE}&sp_cur=${AUCTION_PRICE_CURRENCY}&asp=${AD_SERVER_PRICE}&asp_cur=${AD_SERVER_PRICE_CURRENCY}',
                   crid: 'fa2d5af7-2678-4204-9023-44c526160742',
                   dealid: '2783483223432342',
+                  cid: '800',
                   w: 580,
                   h: 400,
                   adm: '<script src="https://atag.essrtb.com/serve/prebid_ad_tag?payload=nbashgufvishdafjk23432"></script>',
@@ -598,7 +712,7 @@ describe('KoblerAdapter', function () {
           cur: 'USD'
         }
       };
-      const bids = spec.interpretResponse(responseWithTwoBids)
+      const bids = spec.interpretResponse(responseWithTwoBids, {});
 
       const expectedBids = [
         {
@@ -613,6 +727,7 @@ describe('KoblerAdapter', function () {
           ttl: 600,
           ad: '<script src="https://atag.essrtb.com/serve/prebid_ad_tag?payload=sdhfusdaobfadslf234324"></script>',
           nurl: 'https://atag.essrtb.com/serve/prebid_win_notification?payload=sdhfusdaobfadslf234324&sp=${AUCTION_PRICE}&sp_cur=${AUCTION_PRICE_CURRENCY}&asp=${AD_SERVER_PRICE}&asp_cur=${AD_SERVER_PRICE_CURRENCY}',
+          cid: '572',
           meta: {
             advertiserDomains: [
               'https://kobler.no'
@@ -631,6 +746,7 @@ describe('KoblerAdapter', function () {
           ttl: 600,
           ad: '<script src="https://atag.essrtb.com/serve/prebid_ad_tag?payload=nbashgufvishdafjk23432"></script>',
           nurl: 'https://atag.essrtb.com/serve/prebid_win_notification?payload=nbashgufvishdafjk23432&sp=${AUCTION_PRICE}&sp_cur=${AUCTION_PRICE_CURRENCY}&asp=${AD_SERVER_PRICE}&asp_cur=${AD_SERVER_PRICE_CURRENCY}',
+          cid: '800',
           meta: {
             advertiserDomains: [
               'https://bid.kobler.no'
@@ -665,25 +781,36 @@ describe('KoblerAdapter', function () {
     });
 
     it('Should trigger pixel with replaced nurl if nurl is not empty', function () {
-      config.setConfig({
-        'currency': {
-          'adServerCurrency': 'NOK'
-        }
-      });
-      spec.onBidWon({
-        originalCpm: 1.532,
-        cpm: 8.341,
-        currency: 'NOK',
-        nurl: 'https://atag.essrtb.com/serve/prebid_win_notification?payload=sdhfusdaobfadslf234324&sp=${AUCTION_PRICE}&sp_cur=${AUCTION_PRICE_CURRENCY}&asp=${AD_SERVER_PRICE}&asp_cur=${AD_SERVER_PRICE_CURRENCY}',
-        adserverTargeting: {
+      setCurrencyConfig({ adServerCurrency: 'NOK' });
+      const validBidRequests = [{ params: {} }];
+      const refererInfo = { page: 'page' };
+      const bidderRequest = { refererInfo };
+      return addFPDToBidderRequest(bidderRequest).then(res => {
+        JSON.parse(spec.buildRequests(validBidRequests, res).data);
+        const bids = spec.interpretResponse({
+          body: {
+            seatbid: [{
+              bid: [{
+                originalCpm: 1.532,
+                price: 8.341,
+                currency: 'NOK',
+                nurl: 'https://atag.essrtb.com/serve/prebid_win_notification?payload=sdhfusdaobfadslf234324&sp=${AUCTION_PRICE}&sp_cur=${AUCTION_PRICE_CURRENCY}&asp=${AD_SERVER_PRICE}&asp_cur=${AD_SERVER_PRICE_CURRENCY}',
+              }]
+            }]
+          }
+        }, { bidderRequest: res });
+        const bidToWon = bids[0];
+        bidToWon.adserverTargeting = {
           hb_pb: 8
-        }
-      });
+        };
+        spec.onBidWon(bidToWon);
 
-      expect(utils.triggerPixel.callCount).to.be.equal(1);
-      expect(utils.triggerPixel.firstCall.args[0]).to.be.equal(
-        'https://atag.essrtb.com/serve/prebid_win_notification?payload=sdhfusdaobfadslf234324&sp=8.341&sp_cur=NOK&asp=8&asp_cur=NOK'
-      );
+        expect(utils.triggerPixel.callCount).to.be.equal(1);
+        expect(utils.triggerPixel.firstCall.args[0]).to.be.equal(
+          'https://atag.essrtb.com/serve/prebid_win_notification?payload=sdhfusdaobfadslf234324&sp=8.341&sp_cur=NOK&asp=8&asp_cur=NOK'
+        );
+        setCurrencyConfig({});
+      });
     });
   });
 
@@ -726,12 +853,32 @@ describe('KoblerAdapter', function () {
       expect(utils.triggerPixel.callCount).to.be.equal(2);
       expect(utils.triggerPixel.getCall(0).args[0]).to.be.equal(
         'https://bid.essrtb.com/notify/prebid_timeout?ad_unit_code=adunit-code&' +
-        'bid_id=ef236c6c-e934-406b-a877-d7be8e8a839a&timeout=100&page_url=' + encodeURIComponent(getRefererInfo().page)
+        'bid_id=ef236c6c-e934-406b-a877-d7be8e8a839a&timeout=100&page_url=' + encodeURIComponent(getUnredactedRefererInfo().page)
       );
       expect(utils.triggerPixel.getCall(1).args[0]).to.be.equal(
         'https://bid.essrtb.com/notify/prebid_timeout?ad_unit_code=adunit-code-2&' +
-        'bid_id=ca4121c8-9a4a-46ba-a624-e9b64af206f2&timeout=100&page_url=' + encodeURIComponent(getRefererInfo().page)
+        'bid_id=ca4121c8-9a4a-46ba-a624-e9b64af206f2&timeout=100&page_url=' + encodeURIComponent(getUnredactedRefererInfo().page)
       );
+    });
+
+    it('Should report the page from refererInfo, not the browser, when it has no page', function () {
+      const getRefererInfoStub = sinon.stub(refererDetection, 'getRefererInfo').returns({
+        page: null,
+        topmostLocation: 'https://topmost.example/article.html',
+        frameLocation: 'https://frame.example/ad.html'
+      });
+      try {
+        spec.onTimeout([{ adUnitCode: 'adunit-code', bidId: 'bid-1', timeout: 100, params: [] }]);
+        expect(utils.triggerPixel.firstCall.args[0]).to.contain(
+          'page_url=' + encodeURIComponent('https://frame.example/ad.html')
+        );
+
+        getRefererInfoStub.returns({ page: null, frameLocation: null });
+        spec.onTimeout([{ adUnitCode: 'adunit-code', bidId: 'bid-2', timeout: 100, params: [] }]);
+        expect(utils.triggerPixel.secondCall.args[0]).to.not.contain(encodeURIComponent(window.location.href));
+      } finally {
+        getRefererInfoStub.restore();
+      }
     });
   });
 });

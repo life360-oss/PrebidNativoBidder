@@ -1,18 +1,32 @@
 import {
   deepAccess,
-  getWindowSelf,
   isArray,
   isStr,
   parseQueryStringParameters,
   replaceAuctionPrice,
   triggerPixel
 } from '../src/utils.js';
-import {config} from '../src/config.js';
-import {registerBidder} from '../src/adapters/bidderFactory.js';
-import {BANNER} from '../src/mediaTypes.js';
-import {getRefererInfo} from '../src/refererDetection.js';
+import { registerBidder } from '../src/adapters/bidderFactory.js';
+import { BANNER } from '../src/mediaTypes.js';
+import { getRefererInfo } from '../src/refererDetection.js';
+import { activityParams } from '../src/activities/activityParams.js';
+import { MODULE_TYPE_BIDDER } from '../src/activities/modules.js';
+import { getCurrencyFromBidderRequest } from '../libraries/ortb2Utils/currency.js';
+
+const additionalData = new WeakMap();
+
+export function setAdditionalData(obj, key, value) {
+  const prevValue = additionalData.get(obj) || {};
+  additionalData.set(obj, { ...prevValue, [key]: value });
+}
+
+export function getAdditionalData(obj, key) {
+  const data = additionalData.get(obj) || {};
+  return data[key];
+}
 
 const BIDDER_CODE = 'kobler';
+const ACP_ID = 2575; // Google Additional Consent provider ID
 const BIDDER_ENDPOINT = 'https://bid.essrtb.com/bid/prebid_rtb_call';
 const DEV_BIDDER_ENDPOINT = 'https://bid-service.dev.essrtb.com/bid/prebid_rtb_call';
 const TIMEOUT_NOTIFICATION_ENDPOINT = 'https://bid.essrtb.com/notify/prebid_timeout';
@@ -34,19 +48,17 @@ export const buildRequests = function (validBidRequests, bidderRequest) {
     method: 'POST',
     url: bidderEndpoint,
     data: buildOpenRtbBidRequestPayload(validBidRequests, bidderRequest),
-    options: {
-      contentType: 'application/json'
-    }
+    bidderRequest
   };
 };
 
-export const interpretResponse = function (serverResponse) {
+export const interpretResponse = function (serverResponse, request) {
   const res = serverResponse.body;
-  const bids = []
+  const bids = [];
   if (res) {
     res.seatbid.forEach(sb => {
       sb.bid.forEach(b => {
-        bids.push({
+        const bid = {
           requestId: b.impid,
           cpm: b.price,
           currency: res.cur,
@@ -58,23 +70,28 @@ export const interpretResponse = function (serverResponse) {
           ttl: TIME_TO_LIVE_IN_SECONDS,
           ad: b.adm,
           nurl: b.nurl,
+          cid: b.cid,
           meta: {
             advertiserDomains: b.adomain
           }
-        })
-      })
+        };
+        setAdditionalData(bid, 'adServerCurrency', getCurrencyFromBidderRequest(request.bidderRequest));
+        bids.push(bid);
+      });
     });
   }
+
   return bids;
 };
 
 export const onBidWon = function (bid) {
+  const adServerCurrency = getAdditionalData(bid, 'adServerCurrency');
   // We intentionally use the price set by the publisher to replace the ${AUCTION_PRICE} macro
   // instead of the `originalCpm` here. This notification is not used for billing, only for extra logging.
   const publisherPrice = bid.cpm || 0;
-  const publisherCurrency = bid.currency || config.getConfig('currency.adServerCurrency') || SUPPORTED_CURRENCY;
+  const publisherCurrency = bid.currency || adServerCurrency || SUPPORTED_CURRENCY;
   const adServerPrice = deepAccess(bid, 'adserverTargeting.hb_pb', 0);
-  const adServerPriceCurrency = config.getConfig('currency.adServerCurrency') || SUPPORTED_CURRENCY;
+  const adServerPriceCurrency = adServerCurrency || SUPPORTED_CURRENCY;
   if (isStr(bid.nurl) && bid.nurl !== '') {
     const winNotificationUrl = replaceAuctionPrice(bid.nurl, publisherPrice)
       .replace(/\${AUCTION_PRICE_CURRENCY}/g, publisherCurrency)
@@ -100,23 +117,36 @@ export const onTimeout = function (timeoutDataArray) {
   }
 };
 
+function getPageUrl(refererInfo) {
+  // preserves the previous window.location fallback; you may prefer refererInfo.topmostLocation (the top window) here
+  return refererInfo?.page || refererInfo?.frameLocation;
+}
+
 function getPageUrlFromRequest(validBidRequest, bidderRequest) {
-  return (bidderRequest.refererInfo && bidderRequest.refererInfo.page)
-    ? bidderRequest.refererInfo.page
-    : window.location.href;
+  return getPageUrl(bidderRequest.refererInfo);
 }
 
 function getPageUrlFromRefererInfo() {
-  const refererInfo = getRefererInfo();
-  return (refererInfo && refererInfo.page)
-    ? refererInfo.page
-    : window.location.href;
+  return getPageUrl(getRefererInfo(activityParams(MODULE_TYPE_BIDDER, BIDDER_CODE)));
+}
+
+function getPurposeStatus(purposeData, purposeField, purposeNumber) {
+  if (!purposeData) {
+    return false;
+  }
+
+  if (!purposeData[purposeField]) {
+    return false;
+  }
+
+  return purposeData[purposeField][purposeNumber] === true;
 }
 
 function buildOpenRtbBidRequestPayload(validBidRequests, bidderRequest) {
   const imps = validBidRequests.map(buildOpenRtbImpObject);
   const timeout = bidderRequest.timeout;
   const pageUrl = getPageUrlFromRequest(validBidRequests[0], bidderRequest);
+  const ua = validBidRequests[0]?.ortb2?.device?.ua;
   // Kobler, a contextual advertising provider, does not process any personal data itself, so it is not part of TCF/GVL.
   // However, it supports using select third-party creatives in its platform, some of which require certain permissions
   // in order to be shown. Kobler's bidder checks if necessary permissions are present to avoid bidding
@@ -124,17 +154,14 @@ function buildOpenRtbBidRequestPayload(validBidRequests, bidderRequest) {
   let purpose2Given;
   let purpose3Given;
   if (bidderRequest.gdprConsent && bidderRequest.gdprConsent.vendorData) {
-    const vendorData = bidderRequest.gdprConsent.vendorData
+    const vendorData = bidderRequest.gdprConsent.vendorData;
     const purposeData = vendorData.purpose;
     const restrictions = vendorData.publisher ? vendorData.publisher.restrictions : null;
     const restrictionForPurpose2 = restrictions ? (restrictions[2] ? Object.values(restrictions[2])[0] : null) : null;
-    purpose2Given = restrictionForPurpose2 === 1 ? (
-      purposeData && purposeData.consents && purposeData.consents[2]
-    ) : (
-      restrictionForPurpose2 === 0
-        ? false : (purposeData && purposeData.legitimateInterests && purposeData.legitimateInterests[2])
+    purpose2Given = restrictionForPurpose2 === 1 ? getPurposeStatus(purposeData, 'consents', 2) : (
+      restrictionForPurpose2 === 0 ? false : getPurposeStatus(purposeData, 'legitimateInterests', 2)
     );
-    purpose3Given = purposeData && purposeData.consents && purposeData.consents[3];
+    purpose3Given = getPurposeStatus(purposeData, 'consents', 3);
   }
   const request = {
     id: bidderRequest.bidderRequestId,
@@ -143,7 +170,9 @@ function buildOpenRtbBidRequestPayload(validBidRequests, bidderRequest) {
     cur: [SUPPORTED_CURRENCY],
     imp: imps,
     device: {
-      devicetype: getDevice()
+      devicetype: getDevice(ua),
+      ua,
+      sua: validBidRequests[0]?.ortb2?.device?.sua
     },
     site: {
       page: pageUrl,
@@ -152,7 +181,8 @@ function buildOpenRtbBidRequestPayload(validBidRequests, bidderRequest) {
     ext: {
       kobler: {
         tcf_purpose_2_given: purpose2Given,
-        tcf_purpose_3_given: purpose3Given
+        tcf_purpose_3_given: purpose3Given,
+        page_view_id: bidderRequest.pageViewId
       }
     }
   };
@@ -163,7 +193,7 @@ function buildOpenRtbBidRequestPayload(validBidRequests, bidderRequest) {
 function buildOpenRtbImpObject(validBidRequest) {
   const sizes = getSizes(validBidRequest);
   const mainSize = sizes[0];
-  const floorInfo = getFloorInfo(validBidRequest, mainSize);
+  const floorInfo = getFloorInfo(validBidRequest, mainSize) || {};
 
   return {
     id: validBidRequest.bidId,
@@ -174,14 +204,17 @@ function buildOpenRtbImpObject(validBidRequest) {
     },
     bidfloor: floorInfo.floor,
     bidfloorcur: floorInfo.currency,
-    pmp: buildPmpObject(validBidRequest)
+    pmp: buildPmpObject(validBidRequest),
+    ext: {
+      gpid: validBidRequest.ortb2Imp?.ext?.gpid,
+      prebid: {
+        adunitcode: validBidRequest.adUnitCode
+      }
+    }
   };
 }
 
-function getDevice() {
-  const ws = getWindowSelf();
-  const ua = ws.navigator.userAgent;
-
+function getDevice(ua = '') {
   if (/(tablet|ipad|playbook|silk|android 3.0|xoom|sch-i800|kindle)|(android(?!.*mobi))/i
     .test(ua.toLowerCase())) {
     return 5; // tablet
@@ -254,6 +287,7 @@ function buildPmpObject(validBidRequest) {
 
 export const spec = {
   code: BIDDER_CODE,
+  acpId: ACP_ID,
   supportedMediaTypes: [BANNER],
   isBidRequestValid,
   buildRequests,

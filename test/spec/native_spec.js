@@ -1,7 +1,6 @@
 import { expect } from 'chai';
 import {
   fireNativeTrackers,
-  getNativeTargeting,
   nativeBidIsValid,
   getAssetMessage,
   getAllAssetsMessage,
@@ -15,14 +14,15 @@ import {
   fireImpressionTrackers,
   fireClickTrackers,
   setNativeResponseProperties, getNativeRenderingData,
+  convertOrtbRequestToProprietaryNative, fromOrtbNativeRequest
 } from 'src/native.js';
-import { NATIVE_KEYS } from 'src/constants.js';
+
 import { stubAuctionIndex } from '../helpers/indexStub.js';
-import { convertOrtbRequestToProprietaryNative, fromOrtbNativeRequest } from '../../src/native.js';
-import {auctionManager} from '../../src/auctionManager.js';
-import {getRenderingData} from '../../src/adRendering.js';
-import {getCreativeRendererSource} from '../../src/creativeRenderers.js';
-import {deepClone} from '../../src/utils.js';
+import { auctionManager } from '../../src/auctionManager.js';
+import { getRenderingData } from '../../src/adRendering.js';
+import { getCreativeDefaultRendererSource, PUC_MIN_VERSION } from '../../src/creativeRenderers.js';
+import { deepSetValue } from '../../src/utils.js';
+import { EVENT_TYPE_IMPRESSION, TRACKER_METHOD_IMG, TRACKER_METHOD_JS } from 'src/eventTrackers.js';
 const utils = require('src/utils');
 
 const bid = {
@@ -119,7 +119,7 @@ const completeNativeBid = {
     ...bid.native,
     ...ortbBid.native
   }
-}
+};
 
 const ortbRequest = {
   assets: [
@@ -162,7 +162,7 @@ const ortbRequest = {
     }
   ],
   ver: '1.2'
-}
+};
 
 const bidWithUndefinedFields = {
   adUnitId: 'au',
@@ -185,15 +185,13 @@ const bidWithUndefinedFields = {
 describe('native.js', function () {
   let sandbox;
   let triggerPixelStub;
+  let politeTriggerPixelStub;
   let insertHtmlIntoIframeStub;
-
-  function deps(adUnit) {
-    return { index: stubAuctionIndex({ adUnits: [adUnit] }) };
-  }
 
   beforeEach(function () {
     sandbox = sinon.createSandbox();
     triggerPixelStub = sandbox.stub(utils, 'triggerPixel');
+    politeTriggerPixelStub = sandbox.stub(utils, 'politeTriggerPixel');
     insertHtmlIntoIframeStub = sandbox.stub(utils, 'insertHtmlIntoIframe');
   });
 
@@ -201,169 +199,10 @@ describe('native.js', function () {
     sandbox.restore();
   });
 
-  it('gets native targeting keys', function () {
-    const targeting = getNativeTargeting(bid);
-    expect(targeting[NATIVE_KEYS.title]).to.equal(bid.native.title);
-    expect(targeting[NATIVE_KEYS.body]).to.equal(bid.native.body);
-    expect(targeting[NATIVE_KEYS.clickUrl]).to.equal(
-      bid.native.clickUrl
-    );
-    expect(targeting.hb_native_foo).to.equal(bid.native.foo);
-  });
-
-  it('can get targeting from null native keys', () => {
-    const targeting = getNativeTargeting({...bid, native: {...bid.native, displayUrl: null}});
-    expect(targeting.hb_native_displayurl).to.not.be.ok;
-  })
-
-  it('sends placeholders for configured assets', function () {
-    const adUnit = {
-      adUnitId: 'au',
-      nativeParams: {
-        body: { sendId: true },
-        clickUrl: { sendId: true },
-        ext: {
-          foo: {
-            sendId: false,
-          },
-          baz: {
-            sendId: true,
-          },
-        },
-      },
-    };
-    const targeting = getNativeTargeting(bid, deps(adUnit));
-
-    expect(targeting[NATIVE_KEYS.title]).to.equal(bid.native.title);
-    expect(targeting[NATIVE_KEYS.body]).to.equal(
-      'hb_native_body:123'
-    );
-    expect(targeting[NATIVE_KEYS.clickUrl]).to.equal(
-      'hb_native_linkurl:123'
-    );
-    expect(targeting.hb_native_foo).to.equal(bid.native.ext.foo);
-    expect(targeting.hb_native_baz).to.equal('hb_native_baz:123');
-  });
-
-  it('sends placeholdes targetings with ortb native response', function () {
-    const targeting = getNativeTargeting(completeNativeBid);
-
-    expect(targeting[NATIVE_KEYS.title]).to.equal('Native Creative');
-    expect(targeting[NATIVE_KEYS.body]).to.equal('Cool description great stuff');
-    expect(targeting[NATIVE_KEYS.clickUrl]).to.equal('https://www.link.example');
-  });
-
-  it('should only include native targeting keys with values', function () {
-    const adUnit = {
-      adUnitId: 'au',
-      nativeParams: {
-        body: { sendId: true },
-        clickUrl: { sendId: true },
-        ext: {
-          foo: {
-            required: false,
-          },
-          baz: {
-            required: false,
-          },
-        },
-      },
-    };
-
-    const targeting = getNativeTargeting(bidWithUndefinedFields, deps(adUnit));
-
-    expect(Object.keys(targeting)).to.deep.equal([
-      NATIVE_KEYS.title,
-      NATIVE_KEYS.sponsoredBy,
-      NATIVE_KEYS.clickUrl,
-      'hb_native_foo',
-    ]);
-  });
-
-  it('should only include targeting that has sendTargetingKeys set to true', function () {
-    const adUnit = {
-      adUnitId: 'au',
-      nativeParams: {
-        image: {
-          required: true,
-          sizes: [150, 50],
-        },
-        title: {
-          required: true,
-          len: 80,
-          sendTargetingKeys: true,
-        },
-        sendTargetingKeys: false,
-      },
-    };
-    const targeting = getNativeTargeting(bid, deps(adUnit));
-
-    expect(Object.keys(targeting)).to.deep.equal([NATIVE_KEYS.title]);
-  });
-
-  it('should only include targeting if sendTargetingKeys not set to false', function () {
-    const adUnit = {
-      adUnitId: 'au',
-      nativeParams: {
-        image: {
-          required: true,
-          sizes: [150, 50],
-        },
-        title: {
-          required: true,
-          len: 80,
-        },
-        body: {
-          required: true,
-        },
-        clickUrl: {
-          required: true,
-        },
-        icon: {
-          required: false,
-          sendTargetingKeys: false,
-        },
-        cta: {
-          required: false,
-          sendTargetingKeys: false,
-        },
-        sponsoredBy: {
-          required: false,
-          sendTargetingKeys: false,
-        },
-        privacyLink: {
-          required: false,
-          sendTargetingKeys: false,
-        },
-        ext: {
-          foo: {
-            required: false,
-            sendTargetingKeys: true,
-          },
-        },
-      },
-    };
-    const targeting = getNativeTargeting(bid, deps(adUnit));
-
-    expect(Object.keys(targeting)).to.deep.equal([
-      NATIVE_KEYS.title,
-      NATIVE_KEYS.body,
-      NATIVE_KEYS.image,
-      NATIVE_KEYS.clickUrl,
-      'hb_native_foo',
-    ]);
-  });
-
-  it('should include rendererUrl in targeting', function () {
-    const rendererUrl = 'https://www.renderer.com/';
-    const targeting = getNativeTargeting({...bid, native: {...bid.native, rendererUrl: {url: rendererUrl}}}, deps({}));
-    expect(targeting[NATIVE_KEYS.rendererUrl]).to.eql(rendererUrl);
-  });
-
   it('fires impression trackers', function () {
     fireNativeTrackers({}, bid);
-    sinon.assert.calledOnce(triggerPixelStub);
-    sinon.assert.calledWith(triggerPixelStub, bid.native.impressionTrackers[0]);
+    sinon.assert.calledOnce(politeTriggerPixelStub);
+    sinon.assert.calledWith(politeTriggerPixelStub, bid.native.impressionTrackers[0]);
     sinon.assert.calledWith(
       insertHtmlIntoIframeStub,
       bid.native.javascriptTrackers
@@ -373,24 +212,25 @@ describe('native.js', function () {
   it('fires click trackers', function () {
     const trackerType = fireNativeTrackers({ action: 'click' }, bid);
     expect(trackerType).to.equal('click');
-    sinon.assert.calledOnce(triggerPixelStub);
-    sinon.assert.calledWith(triggerPixelStub, bid.native.clickTrackers[0]);
+    sinon.assert.calledOnceWithExactly(politeTriggerPixelStub, bid.native.clickTrackers[0], 'include', true);
+    sinon.assert.notCalled(triggerPixelStub);
   });
 
   describe('native postMessages', () => {
     let adUnit;
     beforeEach(() => {
       adUnit = {};
-      sinon.stub(auctionManager, 'index').get(() => ({
+      sandbox.stub(auctionManager, 'index').get(() => ({
         getAdUnit: () => adUnit
-      }))
+      }));
     });
 
     Object.entries({
       'returns native data': {
         renderDataHook(next, bidResponse) {
           next.bail({
-            native: getNativeRenderingData(bidResponse, adUnit)
+            native: getNativeRenderingData(bidResponse, adUnit),
+            rendererVersion: 'native-render-version'
           });
         },
         renderSourceHook(next) {
@@ -400,35 +240,36 @@ describe('native.js', function () {
       },
       'does not return native data': {
         renderDataHook(next) {
-          next.bail({})
+          next.bail({});
         },
         renderSourceHook(next) {
           next.bail('mock-display-renderer');
         },
         withRenderer: false
       }
-    }).forEach(([t, {renderDataHook, renderSourceHook, withRenderer}]) => {
+    }).forEach(([t, { renderDataHook, renderSourceHook, withRenderer }]) => {
       describe(`when getRenderingData ${t}`, () => {
         before(() => {
           getRenderingData.before(renderDataHook, 100);
-          getCreativeRendererSource.before(renderSourceHook, 100);
+          getCreativeDefaultRendererSource.before(renderSourceHook, 100);
         });
         after(() => {
-          getRenderingData.getHooks({hook: renderDataHook}).remove();
-          getCreativeRendererSource.getHooks({hook: renderSourceHook}).remove();
+          getRenderingData.getHooks({ hook: renderDataHook }).remove();
+          getCreativeDefaultRendererSource.getHooks({ hook: renderSourceHook }).remove();
         });
 
         function checkRenderer(message) {
           if (withRenderer) {
-            expect(message.renderer).to.eql('mock-native-renderer')
+            expect(message.renderer).to.eql('mock-native-renderer');
+            expect(message.rendererVersion).to.eql(PUC_MIN_VERSION);
             Object.entries(message).forEach(([key, val]) => {
-              if (!['native', 'adId', 'message', 'assets', 'renderer'].includes(key)) {
+              if (!['native', 'adId', 'message', 'assets', 'renderer', 'rendererVersion'].includes(key)) {
                 expect(message.native[key]).to.eql(val);
               }
-            })
+            });
             message.assets.forEach(asset => {
               expect(message.native.assets).to.contain(asset);
-            })
+            });
           } else {
             expect(message.renderer).to.not.exist;
             expect(message.native).to.not.exist;
@@ -598,9 +439,9 @@ describe('native.js', function () {
             action: 'allAssetRequest',
             adId: '123',
           };
-          adUnit = {mediaTypes: {native: {ortb: ortbRequest}}, nativeOrtbRequest: ortbRequest}
+          adUnit = { mediaTypes: { native: { ortb: ortbRequest } }, nativeOrtbRequest: ortbRequest };
           const message = getAllAssetsMessage(messageRequest, bid);
-          const expected = toOrtbNativeResponse(bid.native, ortbRequest)
+          const expected = toOrtbNativeResponse(bid.native, ortbRequest);
           expect(message.ortb).to.eql(expected);
           checkRenderer(message);
         });
@@ -610,7 +451,13 @@ describe('native.js', function () {
 
   const SAMPLE_ORTB_REQUEST = toOrtbNativeRequest({
     title: 'vtitle',
-    body: 'vbody'
+    body: 'vbody',
+    video: {
+      mimes: ['video/mp4'],
+      protocols: [2, 3],
+      minduration: 5,
+      maxduration: 60
+    }
   });
   const SAMPLE_ORTB_RESPONSE = {
     link: {
@@ -628,24 +475,63 @@ describe('native.js', function () {
         data: {
           value: 'vbody'
         }
+      },
+      {
+        id: 2,
+        video: {
+          vasttag: 'https://vast.example/tag.xml'
+        }
       }
     ],
     eventtrackers: [
       { event: 1, method: 1, url: 'https://sampleurl.com' },
       { event: 1, method: 2, url: 'https://sampleurljs.com' }
     ],
-    imptrackers: [ 'https://sample-imp.com' ]
-  }
+    imptrackers: ['https://sample-imp.com']
+  };
   describe('toLegacyResponse', () => {
     it('returns assets in legacy format for ortb responses', () => {
       const actual = toLegacyResponse(SAMPLE_ORTB_RESPONSE, SAMPLE_ORTB_REQUEST);
       expect(actual.body).to.equal('vbody');
       expect(actual.title).to.equal('vtitle');
+      expect(actual.video).to.equal('https://vast.example/tag.xml');
       expect(actual.clickUrl).to.equal('url');
       expect(actual.javascriptTrackers).to.equal('<script async src="https://sampleurljs.com"></script>');
       expect(actual.impressionTrackers.length).to.equal(2);
       expect(actual.impressionTrackers).to.contain('https://sampleurl.com');
       expect(actual.impressionTrackers).to.contain('https://sample-imp.com');
+    });
+
+    it('ignores unmatched and unrecognized data assets without setting an undefined property', () => {
+      const request = {
+        assets: [
+          { id: 1, data: { type: 2 } },
+          { id: 2, data: {} },
+          { id: 3, data: { type: 999 } }
+        ]
+      };
+      const response = {
+        assets: [
+          { id: 0, data: { value: 'unmatched' } },
+          { id: 1, data: { value: 'valid body' } },
+          { id: 2, data: { value: 'missing type' } },
+          { id: 3, data: { value: 'unknown type' } }
+        ]
+      };
+
+      const actual = toLegacyResponse(response, request);
+      expect(actual.body).to.equal('valid body');
+      expect(actual).to.not.have.property('undefined');
+      expect(Object.keys(actual)).to.have.members(['clickUrl', 'privacyLink', 'body', 'impressionTrackers']);
+    });
+
+    ['img.type', 'title.text', 'data.type', 'video.vasttag'].forEach(prop => {
+      it(`does not choke when the request does not have ${prop}, but the response does`, () => {
+        const request = { ortb: { assets: [{ id: 1 }] } };
+        const response = { ortb: { assets: [{ id: 1 }] } };
+        deepSetValue(response, `assets.0.${prop}`, 'value');
+        toLegacyResponse(response, request);
+      });
     });
   });
 
@@ -690,7 +576,7 @@ describe('native.js', function () {
     });
 
     it('sets rendererUrl', () => {
-      adUnit.nativeParams.rendererUrl = {url: 'renderer'};
+      adUnit.nativeParams.rendererUrl = { url: 'renderer' };
       setNativeResponseProperties(bid, adUnit);
       expect(bid.native.rendererUrl).to.eql('renderer');
     });
@@ -704,7 +590,7 @@ describe('native.js', function () {
 
 describe('validate native openRTB', function () {
   it('should validate openRTB request', function () {
-    let openRTBNativeRequest = { assets: [] };
+    const openRTBNativeRequest = { assets: [] };
     // assets array can't be empty
     expect(isOpenRTBBidRequestValid(openRTBNativeRequest)).to.eq(false);
     openRTBNativeRequest.assets.push({
@@ -754,7 +640,7 @@ describe('validate native openRTB', function () {
         },
       ],
     };
-    let openRTBBid = {
+    const openRTBBid = {
       assets: [
         {
           id: 1,
@@ -800,7 +686,7 @@ describe('validate native', function () {
     },
   };
 
-  let validBid = {
+  const validBid = {
     adId: 'abc123',
     requestId: 'test_bid_id',
     adUnitId: 'test_adunit',
@@ -827,7 +713,7 @@ describe('validate native', function () {
     },
   };
 
-  let noIconDimBid = {
+  const noIconDimBid = {
     adId: 'abc234',
     requestId: 'test_bid_id',
     adUnitId: 'test_adunit',
@@ -850,7 +736,7 @@ describe('validate native', function () {
     },
   };
 
-  let noImgDimBid = {
+  const noImgDimBid = {
     adId: 'abc345',
     requestId: 'test_bid_id',
     adUnitId: 'test_adunit',
@@ -977,6 +863,176 @@ describe('validate native', function () {
     expect(ortb.privacy).to.equal(1);
   });
 
+  it('rejects invalid native request inputs', () => {
+    const errorStub = sinon.stub(utils, 'logError');
+    try {
+      const invalidInputs = [undefined, null, false, 0, 'native', 42, [], new Date()];
+      invalidInputs.forEach(input => {
+        expect(toOrtbNativeRequest(input)).to.be.undefined;
+      });
+      sinon.assert.callCount(errorStub, invalidInputs.length);
+    } finally {
+      errorStub.restore();
+    }
+  });
+
+  it('accepts an empty plain object as a native request', () => {
+    expect(toOrtbNativeRequest({})).to.deep.equal({ ver: '1.2', assets: [] });
+  });
+
+  it('should convert legacy video asset to OpenRTB request', () => {
+    const ortb = toOrtbNativeRequest({
+      video: {
+        required: true,
+        mimes: ['video/mp4'],
+        protocols: [2, 3],
+        minduration: 5,
+        maxduration: 60
+      }
+    });
+    expect(ortb.assets[0]).to.deep.include({
+      id: 0,
+      required: 1,
+      video: {
+        mimes: ['video/mp4'],
+        protocols: [2, 3],
+        minduration: 5,
+        maxduration: 60
+      }
+    });
+  });
+
+  describe('image asset sizes / aspect_ratios with multiple entries', () => {
+    let sandbox, logWarnStub, logErrorStub;
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      logWarnStub = sandbox.stub(utils, 'logWarn');
+      logErrorStub = sandbox.stub(utils, 'logError');
+    });
+    afterEach(() => {
+      sandbox.restore();
+    });
+
+    ['image', 'icon'].forEach(key => {
+      it(`should keep only the first of multiple ${key}.sizes, and warn about the rest`, () => {
+        const ortb = toOrtbNativeRequest({
+          [key]: {
+            required: true,
+            sizes: [[300, 250], [600, 500], [150, 125]]
+          }
+        });
+        expect(ortb.assets[0].img).to.include({ w: 300, h: 250 });
+        expect(ortb.assets[0].img).to.not.have.any.keys('wmin', 'hmin');
+        sinon.assert.calledOnce(logWarnStub);
+        sinon.assert.calledWith(logWarnStub, sinon.match(`${key}.sizes`), [[600, 500], [150, 125]]);
+        sinon.assert.notCalled(logErrorStub);
+      });
+
+      it(`should accept a single size wrapped in an array for ${key}.sizes, without warning`, () => {
+        const ortb = toOrtbNativeRequest({
+          [key]: {
+            sizes: [[300, 250]]
+          }
+        });
+        expect(ortb.assets[0].img).to.include({ w: 300, h: 250 });
+        sinon.assert.notCalled(logWarnStub);
+        sinon.assert.notCalled(logErrorStub);
+      });
+
+      it(`should use the first entry's min sizes for multiple ${key}.aspect_ratios, and warn about the rest`, () => {
+        const ortb = toOrtbNativeRequest({
+          [key]: {
+            aspect_ratios: [
+              { min_width: 300, min_height: 200, ratio_width: 3, ratio_height: 2 },
+              { min_width: 100, min_height: 100, ratio_width: 1, ratio_height: 1 }
+            ]
+          }
+        });
+        expect(ortb.assets[0].img).to.include({ wmin: 300, hmin: 200 });
+        expect(ortb.assets[0].img.ext).to.eql({ aspectratios: ['3:2', '1:1'] });
+        sinon.assert.calledOnce(logWarnStub);
+        sinon.assert.calledWith(logWarnStub, sinon.match(`${key}.aspect_ratios`));
+      });
+    });
+
+    it('should not warn for a single size', () => {
+      const ortb = toOrtbNativeRequest({ image: { sizes: [150, 50] } });
+      expect(ortb.assets[0].img).to.include({ w: 150, h: 50 });
+      sinon.assert.notCalled(logWarnStub);
+      sinon.assert.notCalled(logErrorStub);
+    });
+
+    it('should not warn when extra aspect_ratios entries only specify ratios', () => {
+      toOrtbNativeRequest({
+        image: {
+          aspect_ratios: [
+            { min_width: 300, min_height: 200, ratio_width: 3, ratio_height: 2 },
+            { ratio_width: 1, ratio_height: 1 }
+          ]
+        }
+      });
+      sinon.assert.notCalled(logWarnStub);
+    });
+
+    it('should still reject invalid sizes', () => {
+      const ortb = toOrtbNativeRequest({ image: { sizes: [[300, 250], 'bogus'] } });
+      expect(ortb.assets[0].img).to.not.have.any.keys('w', 'h');
+      sinon.assert.calledOnce(logErrorStub);
+    });
+
+    it('should name the asset key in sizes errors', () => {
+      toOrtbNativeRequest({ icon: { sizes: ['bogus'] } });
+      sinon.assert.calledWith(logErrorStub, sinon.match('icon.sizes'));
+    });
+
+    Object.entries({
+      'not an array': { min_width: 100, min_height: 100 },
+      'empty': [],
+    }).forEach(([t, aspectRatios]) => {
+      it(`should log an error naming the asset key when aspect_ratios is ${t}`, () => {
+        const ortb = toOrtbNativeRequest({ icon: { aspect_ratios: aspectRatios } });
+        expect(ortb.assets[0].img).to.not.have.any.keys('wmin', 'hmin', 'ext');
+        sinon.assert.calledWith(logErrorStub, sinon.match('icon.aspect_ratios'));
+      });
+    });
+
+    it('should not throw on null aspect_ratios entries', () => {
+      const ortb = toOrtbNativeRequest({
+        image: {
+          aspect_ratios: [null, { min_width: 100, min_height: 100, ratio_width: 1, ratio_height: 1 }, null]
+        }
+      });
+      expect(ortb.assets[0].img).to.not.have.any.keys('wmin', 'hmin');
+      expect(ortb.assets[0].img.ext).to.eql({ aspectratios: ['1:1'] });
+      sinon.assert.calledOnce(logErrorStub);
+    });
+
+    it('should reject multiple sizes when a non-first entry is invalid', () => {
+      const ortb = toOrtbNativeRequest({ image: { sizes: [[300, 250], [600, '500']] } });
+      expect(ortb.assets[0].img).to.not.have.any.keys('w', 'h');
+      sinon.assert.notCalled(logWarnStub);
+      sinon.assert.calledOnce(logErrorStub);
+    });
+
+    it('should use the first size and drop min sizes when sizes and multiple aspect_ratios are both given', () => {
+      const ortb = toOrtbNativeRequest({
+        image: {
+          sizes: [[300, 250], [600, 500]],
+          aspect_ratios: [
+            { min_width: 300, min_height: 200, ratio_width: 3, ratio_height: 2 },
+            { min_width: 100, min_height: 100, ratio_width: 1, ratio_height: 1 }
+          ]
+        }
+      });
+      expect(ortb.assets[0].img).to.include({ w: 300, h: 250 });
+      expect(ortb.assets[0].img).to.not.have.any.keys('wmin', 'hmin');
+      expect(ortb.assets[0].img.ext).to.eql({ aspectratios: ['3:2', '1:1'] });
+      sinon.assert.calledOnce(logWarnStub);
+      sinon.assert.calledWith(logWarnStub, sinon.match('image.sizes'));
+      sinon.assert.notCalled(logErrorStub);
+    });
+  });
+
   ['bogusKey', 'clickUrl', 'privacyLink'].forEach(nativeKey => {
     it(`should not generate an empty asset for key ${nativeKey}`, () => {
       const ortbReq = toOrtbNativeRequest({
@@ -986,7 +1042,7 @@ describe('validate native', function () {
       });
       expect(ortbReq.assets.length).to.equal(0);
     });
-  })
+  });
 
   it('should convert from ortb to old-style native request', () => {
     const openRTBRequest = {
@@ -1048,6 +1104,16 @@ describe('validate native', function () {
             'type': 2,
             'len': 140
           }
+        },
+        {
+          'id': 129,
+          'required': 1,
+          'video': {
+            'mimes': ['video/mp4'],
+            'protocols': [2, 3],
+            'minduration': 5,
+            'maxduration': 60
+          }
         }
       ]
     };
@@ -1089,6 +1155,13 @@ describe('validate native', function () {
     });
     expect(oldNativeRequest.privacyLink).to.include({
       required: false
+    });
+    expect(oldNativeRequest.video).to.deep.include({
+      required: true,
+      mimes: ['video/mp4'],
+      protocols: [2, 3],
+      minduration: 5,
+      maxduration: 60
     });
   });
 
@@ -1205,26 +1278,26 @@ describe('validate native', function () {
 describe('legacyPropertiesToOrtbNative', () => {
   describe('click trakckers', () => {
     it('should convert clickUrl to link.url', () => {
-      const native = legacyPropertiesToOrtbNative({clickUrl: 'some-url'});
+      const native = legacyPropertiesToOrtbNative({ clickUrl: 'some-url' });
       expect(native.link.url).to.eql('some-url');
     });
     it('should convert single clickTrackers to link.clicktrackers', () => {
-      const native = legacyPropertiesToOrtbNative({clickTrackers: 'some-url'});
+      const native = legacyPropertiesToOrtbNative({ clickTrackers: 'some-url' });
       expect(native.link.clicktrackers).to.eql([
         'some-url'
-      ])
+      ]);
     });
     it('should convert multiple clickTrackers into link.clicktrackers', () => {
-      const native = legacyPropertiesToOrtbNative({clickTrackers: ['url1', 'url2']});
+      const native = legacyPropertiesToOrtbNative({ clickTrackers: ['url1', 'url2'] });
       expect(native.link.clicktrackers).to.eql([
         'url1',
         'url2'
-      ])
-    })
+      ]);
+    });
   });
   describe('impressionTrackers', () => {
     it('should convert a single tracker into an eventtracker entry', () => {
-      const native = legacyPropertiesToOrtbNative({impressionTrackers: 'some-url'});
+      const native = legacyPropertiesToOrtbNative({ impressionTrackers: 'some-url' });
       expect(native.eventtrackers).to.eql([
         {
           event: 1,
@@ -1235,7 +1308,7 @@ describe('legacyPropertiesToOrtbNative', () => {
     });
 
     it('should convert an array into corresponding eventtracker entries', () => {
-      const native = legacyPropertiesToOrtbNative({impressionTrackers: ['url1', 'url2']});
+      const native = legacyPropertiesToOrtbNative({ impressionTrackers: ['url1', 'url2'] });
       expect(native.eventtrackers).to.eql([
         {
           event: 1,
@@ -1247,25 +1320,25 @@ describe('legacyPropertiesToOrtbNative', () => {
           method: 1,
           url: 'url2'
         }
-      ])
-    })
+      ]);
+    });
   });
   describe('javascriptTrackers', () => {
     it('should convert a single value into jstracker', () => {
-      const native = legacyPropertiesToOrtbNative({javascriptTrackers: 'some-markup'});
+      const native = legacyPropertiesToOrtbNative({ javascriptTrackers: 'some-markup' });
       expect(native.jstracker).to.eql('some-markup');
-    })
+    });
     it('should merge multiple values into a single jstracker', () => {
-      const native = legacyPropertiesToOrtbNative({javascriptTrackers: ['some-markup', 'some-other-markup']});
+      const native = legacyPropertiesToOrtbNative({ javascriptTrackers: ['some-markup', 'some-other-markup'] });
       expect(native.jstracker).to.eql('some-markupsome-other-markup');
-    })
+    });
   });
   describe('privacylink', () => {
     it('should convert privacyLink to privacy', () => {
-      const native = legacyPropertiesToOrtbNative({privacyLink: 'https:/my-privacy-link.com'});
+      const native = legacyPropertiesToOrtbNative({ privacyLink: 'https:/my-privacy-link.com' });
       expect(native.privacy).to.eql('https:/my-privacy-link.com');
-    })
-  })
+    });
+  });
 });
 
 describe('fireImpressionTrackers', () => {
@@ -1273,10 +1346,10 @@ describe('fireImpressionTrackers', () => {
   beforeEach(() => {
     runMarkup = sinon.stub();
     fetchURL = sinon.stub();
-  })
+  });
 
   function runTrackers(resp) {
-    fireImpressionTrackers(resp, {runMarkup, fetchURL})
+    fireImpressionTrackers(resp, {}, { runMarkup, fetchURL });
   }
 
   it('should run markup in jstracker', () => {
@@ -1297,17 +1370,17 @@ describe('fireImpressionTrackers', () => {
   it('should fetch each url in eventtrackers that use the image method', () => {
     const urls = ['url1', 'url2'];
     runTrackers({
-      eventtrackers: urls.map(url => ({event: 1, method: 1, url}))
+      eventtrackers: urls.map(url => ({ event: 1, method: 1, url }))
     });
-    urls.forEach(url => sinon.assert.calledWith(fetchURL, url))
+    urls.forEach(url => sinon.assert.calledWith(fetchURL, url));
   });
 
   it('should load as a script each url in eventtrackers that use the js method', () => {
     const urls = ['url1', 'url2'];
     runTrackers({
-      eventtrackers: urls.map(url => ({event: 1, method: 2, url}))
+      eventtrackers: urls.map(url => ({ event: 1, method: 2, url }))
     });
-    urls.forEach(url => sinon.assert.calledWith(runMarkup, sinon.match(`script async src="${url}"`)))
+    urls.forEach(url => sinon.assert.calledWith(runMarkup, sinon.match(`script async src="${url}"`)));
   });
 
   it('should not fire trackers that are not impression trakcers', () => {
@@ -1323,8 +1396,109 @@ describe('fireImpressionTrackers', () => {
     });
     sinon.assert.notCalled(fetchURL);
     sinon.assert.notCalled(runMarkup);
-  })
-})
+  });
+
+  describe('when bidResponse mediaTypes.native.ortb.eventtrackers filters allowed trackers', () => {
+    let indexStub;
+    let getMediaTypesStub;
+
+    beforeEach(() => {
+      getMediaTypesStub = sinon.stub();
+      indexStub = sinon.stub(auctionManager, 'index').get(() => ({ getMediaTypes: getMediaTypesStub }));
+    });
+
+    afterEach(() => {
+      indexStub.restore();
+    });
+
+    it('should fire only impression+IMG eventtrackers when request allows only IMG for impression', () => {
+      getMediaTypesStub.returns({
+        native: {
+          ortb: {
+            eventtrackers: [{ event: EVENT_TYPE_IMPRESSION, methods: [TRACKER_METHOD_IMG] }]
+          }
+        }
+      });
+      const bidResponse = { adUnitId: 'au', requestId: 'req' };
+      fireImpressionTrackers({
+        eventtrackers: [
+          { event: EVENT_TYPE_IMPRESSION, method: TRACKER_METHOD_IMG, url: 'img-url' },
+          { event: EVENT_TYPE_IMPRESSION, method: TRACKER_METHOD_JS, url: 'js-url' }
+        ]
+      }, bidResponse, { runMarkup, fetchURL });
+      sinon.assert.calledOnceWithExactly(fetchURL, 'img-url');
+      sinon.assert.notCalled(runMarkup);
+    });
+
+    it('should fire only impression+JS eventtrackers when request allows only JS for impression', () => {
+      getMediaTypesStub.returns({
+        native: {
+          ortb: {
+            eventtrackers: [{ event: EVENT_TYPE_IMPRESSION, methods: [TRACKER_METHOD_JS] }]
+          }
+        }
+      });
+      const bidResponse = { adUnitId: 'au', requestId: 'req' };
+      fireImpressionTrackers({
+        eventtrackers: [
+          { event: EVENT_TYPE_IMPRESSION, method: TRACKER_METHOD_IMG, url: 'img-url' },
+          { event: EVENT_TYPE_IMPRESSION, method: TRACKER_METHOD_JS, url: 'js-url' }
+        ]
+      }, bidResponse, { runMarkup, fetchURL });
+      sinon.assert.notCalled(fetchURL);
+      sinon.assert.calledWith(runMarkup, sinon.match('script async src="js-url"'));
+    });
+
+    it('should not fire any eventtrackers when request eventtrackers do not include impression', () => {
+      getMediaTypesStub.returns({
+        native: {
+          ortb: {
+            eventtrackers: [{ event: 2, methods: [TRACKER_METHOD_IMG, TRACKER_METHOD_JS] }]
+          }
+        }
+      });
+      const bidResponse = { adUnitId: 'au', requestId: 'req' };
+      fireImpressionTrackers({
+        eventtrackers: [
+          { event: EVENT_TYPE_IMPRESSION, method: TRACKER_METHOD_IMG, url: 'imp-img-url' }
+        ]
+      }, bidResponse, { runMarkup, fetchURL });
+      sinon.assert.notCalled(fetchURL);
+      sinon.assert.notCalled(runMarkup);
+    });
+
+    it('should still fire legacy imptrackers and jstracker when eventtrackers are filtered out', () => {
+      getMediaTypesStub.returns({
+        native: {
+          ortb: {
+            eventtrackers: []
+          }
+        }
+      });
+      const bidResponse = { adUnitId: 'au', requestId: 'req' };
+      fireImpressionTrackers({
+        eventtrackers: [{ event: EVENT_TYPE_IMPRESSION, method: TRACKER_METHOD_IMG, url: 'from-eventtrackers' }],
+        imptrackers: ['legacy-imp-url'],
+        jstracker: 'legacy-js-markup'
+      }, bidResponse, { runMarkup, fetchURL });
+      sinon.assert.calledOnceWithExactly(fetchURL, 'legacy-imp-url');
+      sinon.assert.calledWith(runMarkup, 'legacy-js-markup');
+    });
+
+    it('should use default allowed trackers when getMediaTypes returns empty', () => {
+      getMediaTypesStub.returns({});
+      const bidResponse = { adUnitId: 'au', requestId: 'req' };
+      fireImpressionTrackers({
+        eventtrackers: [
+          { event: EVENT_TYPE_IMPRESSION, method: TRACKER_METHOD_IMG, url: 'default-img' },
+          { event: EVENT_TYPE_IMPRESSION, method: TRACKER_METHOD_JS, url: 'default-js' }
+        ]
+      }, bidResponse, { runMarkup, fetchURL });
+      sinon.assert.calledWith(fetchURL, 'default-img');
+      sinon.assert.calledWith(runMarkup, sinon.match('script async src="default-js"'));
+    });
+  });
+});
 
 describe('fireClickTrackers', () => {
   let fetchURL;
@@ -1333,7 +1507,7 @@ describe('fireClickTrackers', () => {
   });
 
   function runTrackers(resp, assetId = null) {
-    fireClickTrackers(resp, assetId, {fetchURL});
+    fireClickTrackers(resp, assetId, { fetchURL });
   }
 
   it('should load each URL in link.clicktrackers', () => {
@@ -1344,7 +1518,7 @@ describe('fireClickTrackers', () => {
       }
     });
     urls.forEach(url => sinon.assert.calledWith(fetchURL, url));
-  })
+  });
 
   it('should load each URL in asset.link.clicktrackers, when response is ORTB', () => {
     const urls = ['asset_url1', 'asset_url2'];
@@ -1359,15 +1533,15 @@ describe('fireClickTrackers', () => {
       ],
     }, 1);
     urls.forEach(url => sinon.assert.calledWith(fetchURL, url));
-  })
-})
+  });
+});
 
 describe('toOrtbNativeResponse', () => {
   it('should work when there are unrequested assets in the response', () => {
     const legacyResponse = {
       'title': 'vtitle',
       'body': 'vbody'
-    }
+    };
     const request = toOrtbNativeRequest({
       title: {
         required: 'true'
@@ -1381,7 +1555,7 @@ describe('toOrtbNativeResponse', () => {
   it('should not modify the request', () => {
     const legacyResponse = {
       title: 'vtitle'
-    }
+    };
     const request = toOrtbNativeRequest({
       title: {
         required: true
@@ -1394,7 +1568,7 @@ describe('toOrtbNativeResponse', () => {
       title: {
         text: 'vtitle'
       }
-    })
+    });
   });
 
   it('should accept objects as legacy assets', () => {
@@ -1402,7 +1576,7 @@ describe('toOrtbNativeResponse', () => {
       icon: {
         url: 'image-url'
       }
-    }
+    };
     const request = toOrtbNativeRequest({
       icon: {
         required: true
@@ -1413,6 +1587,57 @@ describe('toOrtbNativeResponse', () => {
       img: {
         url: 'image-url'
       }
-    })
-  })
-})
+    });
+  });
+
+  it('should convert a legacy video asset to an ORTB vasttag', () => {
+    const legacyResponse = {
+      video: 'https://vast.example/tag.xml'
+    };
+    const request = toOrtbNativeRequest({
+      video: {
+        required: true,
+        mimes: ['video/mp4'],
+        protocols: [2, 3],
+        minduration: 5,
+        maxduration: 60
+      }
+    });
+    const response = toOrtbNativeResponse(legacyResponse, request);
+    sinon.assert.match(response.assets[0], {
+      video: {
+        vasttag: 'https://vast.example/tag.xml'
+      }
+    });
+  });
+
+  it('should extract vasttag from a legacy video object with content', () => {
+    const vastXml = '<?xml version="1.0" encoding="UTF-8"?><VAST version="3.0"></VAST>';
+    const legacyResponse = {
+      video: { content: vastXml }
+    };
+    const request = toOrtbNativeRequest({
+      video: {
+        required: true,
+        mimes: ['video/mp4'],
+        protocols: [2, 3],
+        minduration: 5,
+        maxduration: 60
+      }
+    });
+    const response = toOrtbNativeResponse(legacyResponse, request);
+    sinon.assert.match(response.assets[0], {
+      video: {
+        vasttag: vastXml
+      }
+    });
+  });
+
+  it('should substitute ##hb_native_video## from a video object with content', () => {
+    const vastXml = '<?xml version="1.0" encoding="UTF-8"?><VAST version="3.0"></VAST>';
+    const data = getNativeRenderingData({
+      native: { video: { content: vastXml } }
+    }, { mediaTypes: { native: {} } });
+    expect(data.assets).to.deep.include({ key: 'video', value: vastXml });
+  });
+});

@@ -1,7 +1,11 @@
-import {expect} from 'chai';
-import {spec, storage} from 'modules/teadsBidAdapter.js';
-import {newBidder} from 'src/adapters/bidderFactory.js';
-import * as autoplay from 'libraries/autoplayDetection/autoplay.js'
+import { expect } from 'chai';
+import * as autoplay from 'libraries/autoplayDetection/autoplay.js';
+import { spec, storage } from 'modules/teadsBidAdapter.js';
+import { newBidder } from 'src/adapters/bidderFactory.js';
+import { getScreenOrientation, getWindowTop } from 'src/utils.js';
+import * as utils from 'src/utils.js';
+import { config } from 'src/config.js';
+import { getDevicePixelRatio } from '../../../libraries/devicePixelRatio/devicePixelRatio.js';
 
 const ENDPOINT = 'https://a.teads.tv/hb/bid-request';
 const AD_SCRIPT = '<script type="text/javascript" class="teads" async="true" src="https://a.teads.tv/hb/getAdSettings"></script>"';
@@ -10,8 +14,13 @@ describe('teadsBidAdapter', () => {
   const adapter = newBidder(spec);
   let sandbox;
 
+  function stubInaccessibleTop() {
+    const top = { get document() { throw new Error('cross-origin'); } };
+    sandbox.stub(utils, 'getWindowTop').returns(top);
+  }
+
   beforeEach(function () {
-    sandbox = sinon.sandbox.create();
+    sandbox = sinon.createSandbox();
   });
 
   afterEach(function () {
@@ -25,7 +34,7 @@ describe('teadsBidAdapter', () => {
   });
 
   describe('isBidRequestValid', function() {
-    let bid = {
+    const bid = {
       'bidder': 'teads',
       'params': {
         'placementId': 10433394,
@@ -44,7 +53,7 @@ describe('teadsBidAdapter', () => {
     });
 
     it('should return false when pageId is not valid (letters)', function() {
-      let invalidBid = Object.assign({}, bid);
+      const invalidBid = Object.assign({}, bid);
       delete invalidBid.params;
       invalidBid.params = {
         'placementId': 1234,
@@ -55,7 +64,7 @@ describe('teadsBidAdapter', () => {
     });
 
     it('should return false when placementId is not valid (letters)', function() {
-      let invalidBid = Object.assign({}, bid);
+      const invalidBid = Object.assign({}, bid);
       delete invalidBid.params;
       invalidBid.params = {
         'placementId': 'FCP',
@@ -66,7 +75,7 @@ describe('teadsBidAdapter', () => {
     });
 
     it('should return false when placementId < 0 or pageId < 0', function() {
-      let invalidBid = Object.assign({}, bid);
+      const invalidBid = Object.assign({}, bid);
       delete invalidBid.params;
       invalidBid.params = {
         'placementId': -1,
@@ -77,7 +86,7 @@ describe('teadsBidAdapter', () => {
     });
 
     it('should return false when required params are not passed', function() {
-      let invalidBid = Object.assign({}, bid);
+      const invalidBid = Object.assign({}, bid);
       delete invalidBid.params;
 
       invalidBid.params = {
@@ -89,7 +98,7 @@ describe('teadsBidAdapter', () => {
   });
 
   describe('buildRequests', function() {
-    let bidRequests = [
+    const bidRequests = [
       {
         'bidder': 'teads',
         'params': {
@@ -106,7 +115,7 @@ describe('teadsBidAdapter', () => {
       }
     ];
 
-    let bidderRequestDefault = {
+    const bidderRequestDefault = {
       'auctionId': '1d1a030790a475',
       'bidderRequestId': '22edbae2733bf6',
       'timeout': 3000
@@ -123,12 +132,12 @@ describe('teadsBidAdapter', () => {
       const request = spec.buildRequests(bidRequests, bidderRequestDefault);
       const payload = JSON.parse(request.data);
 
-      expect(payload.data[0].auctionId).to.not.exist
+      expect(payload.data[0].auctionId).to.not.exist;
     });
 
     it('should send US Privacy to endpoint', function() {
-      let usPrivacy = 'OHHHFCP1'
-      let bidderRequest = {
+      const usPrivacy = 'OHHHFCP1';
+      const bidderRequest = {
         'auctionId': '1d1a030790a475',
         'bidderRequestId': '22edbae2733bf6',
         'timeout': 3000,
@@ -143,9 +152,9 @@ describe('teadsBidAdapter', () => {
     });
 
     it('should send GPP values to endpoint when available and valid', function () {
-      let consentString = 'DBACNYA~CPXxRfAPXxRfAAfKABENB-CgAAAAAAAAAAYgAAAAAAAA~1YNN';
-      let applicableSectionIds = [7, 8];
-      let bidderRequest = {
+      const consentString = 'DBACNYA~CPXxRfAPXxRfAAfKABENB-CgAAAAAAAAAAYgAAAAAAAA~1YNN';
+      const applicableSectionIds = [7, 8];
+      const bidderRequest = {
         'auctionId': '1d1a030790a475',
         'bidderRequestId': '22edbae2733bf6',
         'timeout': 3000,
@@ -164,7 +173,7 @@ describe('teadsBidAdapter', () => {
     });
 
     it('should send default GPP values to endpoint when available but invalid', function () {
-      let bidderRequest = {
+      const bidderRequest = {
         'auctionId': '1d1a030790a475',
         'bidderRequestId': '22edbae2733bf6',
         'timeout': 3000,
@@ -183,7 +192,7 @@ describe('teadsBidAdapter', () => {
     });
 
     it('should not set the GPP object in the request sent to the endpoint when not present', function () {
-      let bidderRequest = {
+      const bidderRequest = {
         'auctionId': '1d1a030790a475',
         'bidderRequestId': '22edbae2733bf6',
         'timeout': 3000
@@ -196,8 +205,8 @@ describe('teadsBidAdapter', () => {
     });
 
     it('should send GDPR to endpoint', function() {
-      let consentString = 'JRJ8RKfDeBNsERRDCSAAZ+A==';
-      let bidderRequest = {
+      const consentString = 'JRJ8RKfDeBNsERRDCSAAZ+A==';
+      const bidderRequest = {
         'auctionId': '1d1a030790a475',
         'bidderRequestId': '22edbae2733bf6',
         'timeout': 3000,
@@ -221,7 +230,7 @@ describe('teadsBidAdapter', () => {
     });
 
     it('should add videoPlcmt to payload', function () {
-      let bidRequestWithVideoPlcmt = Object.assign({}, bidRequests[0], {
+      const bidRequestWithVideoPlcmt = Object.assign({}, bidRequests[0], {
         mediaTypes: {
           video: {
             plcmt: 1
@@ -237,7 +246,7 @@ describe('teadsBidAdapter', () => {
     });
 
     it('should not add videoPlcmt to payload if empty', function () {
-      let bidRequestWithNullVideoPlcmt = Object.assign({}, bidRequests[0], {
+      const bidRequestWithNullVideoPlcmt = Object.assign({}, bidRequests[0], {
         mediaTypes: {
           video: {
             plcmt: null
@@ -245,7 +254,7 @@ describe('teadsBidAdapter', () => {
         }
       });
 
-      let bidRequestWithEmptyVideoPlcmt = Object.assign({}, bidRequests[0], {
+      const bidRequestWithEmptyVideoPlcmt = Object.assign({}, bidRequests[0], {
         mediaTypes: {
           video: {
             plcmt: ''
@@ -270,19 +279,19 @@ describe('teadsBidAdapter', () => {
     });
 
     it('should add referer info to payload', function () {
-      const bidRequest = Object.assign({}, bidRequests[0])
+      const bidRequest = Object.assign({}, bidRequests[0]);
       const bidderRequest = {
         refererInfo: {
           page: 'https://example.com/page.html',
           reachedTop: true,
           numIframes: 2
         }
-      }
+      };
       const request = spec.buildRequests([bidRequest], bidderRequest);
       const payload = JSON.parse(request.data);
 
       expect(payload.referrer).to.exist;
-      expect(payload.referrer).to.deep.equal('https://example.com/page.html')
+      expect(payload.referrer).to.deep.equal('https://example.com/page.html');
     });
 
     it('should add networkBandwidth info to payload', function () {
@@ -300,18 +309,47 @@ describe('teadsBidAdapter', () => {
       }
     });
 
-    it('should add pageReferrer info to payload', function () {
+    it('should add networkQuality info to payload', function () {
       const request = spec.buildRequests(bidRequests, bidderRequestDefault);
       const payload = JSON.parse(request.data);
 
-      expect(payload.pageReferrer).to.exist;
-      expect(payload.pageReferrer).to.deep.equal(document.referrer);
+      const networkQuality = window.navigator && window.navigator.connection && window.navigator.connection.effectiveType;
+
+      expect(payload.networkQuality).to.exist;
+
+      if (networkQuality) {
+        expect(payload.networkQuality).to.deep.equal(networkQuality.toString());
+      } else {
+        expect(payload.networkQuality).to.deep.equal('');
+      }
+    });
+
+    it('should add domComplexity info to payload', function () {
+      const request = spec.buildRequests(bidRequests, bidderRequestDefault);
+      const payload = JSON.parse(request.data);
+
+      const domComplexity = document?.querySelectorAll('*')?.length;
+
+      expect(payload.domComplexity).to.exist;
+
+      if (domComplexity) {
+        expect(payload.domComplexity).to.deep.equal(domComplexity);
+      } else {
+        expect(payload.domComplexity).to.deep.equal(-1);
+      }
+    });
+
+    it('should add the referrer from refererInfo to the payload as pageReferrer', function () {
+      const request = spec.buildRequests(bidRequests, { ...bidderRequestDefault, refererInfo: { ref: 'https://referring-site.example/' } });
+      const payload = JSON.parse(request.data);
+
+      expect(payload.pageReferrer).to.equal('https://referring-site.example/');
     });
 
     it('should add width info to payload', function () {
       const request = spec.buildRequests(bidRequests, bidderRequestDefault);
       const payload = JSON.parse(request.data);
-      const deviceWidth = screen.width
+      const deviceWidth = screen.width;
 
       expect(payload.deviceWidth).to.exist;
       expect(payload.deviceWidth).to.deep.equal(deviceWidth);
@@ -320,7 +358,7 @@ describe('teadsBidAdapter', () => {
     it('should add height info to payload', function () {
       const request = spec.buildRequests(bidRequests, bidderRequestDefault);
       const payload = JSON.parse(request.data);
-      const deviceHeight = screen.height
+      const deviceHeight = screen.height;
 
       expect(payload.deviceHeight).to.exist;
       expect(payload.deviceHeight).to.deep.equal(deviceHeight);
@@ -329,7 +367,7 @@ describe('teadsBidAdapter', () => {
     it('should add pixelRatio info to payload', function () {
       const request = spec.buildRequests(bidRequests, bidderRequestDefault);
       const payload = JSON.parse(request.data);
-      const pixelRatio = window.top.devicePixelRatio
+      const pixelRatio = getDevicePixelRatio();
 
       expect(payload.devicePixelRatio).to.exist;
       expect(payload.devicePixelRatio).to.deep.equal(pixelRatio);
@@ -338,12 +376,14 @@ describe('teadsBidAdapter', () => {
     it('should add screenOrientation info to payload', function () {
       const request = spec.buildRequests(bidRequests, bidderRequestDefault);
       const payload = JSON.parse(request.data);
-      const screenOrientation = window.top.screen.orientation?.type
+      const orientation = getScreenOrientation(getWindowTop());
 
-      if (screenOrientation) {
+      if (orientation) {
         expect(payload.screenOrientation).to.exist;
-        expect(payload.screenOrientation).to.deep.equal(screenOrientation);
-      } else expect(payload.screenOrientation).to.not.exist;
+        expect(payload.screenOrientation).to.deep.equal(orientation);
+      } else {
+        expect(payload.screenOrientation).to.not.exist;
+      }
     });
 
     it('should add historyLength info to payload', function () {
@@ -351,7 +391,7 @@ describe('teadsBidAdapter', () => {
       const payload = JSON.parse(request.data);
 
       expect(payload.historyLength).to.exist;
-      expect(payload.historyLength).to.deep.equal(window.top.history.length);
+      expect(payload.historyLength).to.deep.equal(getWindowTop().history.length);
     });
 
     it('should add viewportHeight info to payload', function () {
@@ -359,7 +399,7 @@ describe('teadsBidAdapter', () => {
       const payload = JSON.parse(request.data);
 
       expect(payload.viewportHeight).to.exist;
-      expect(payload.viewportHeight).to.deep.equal(window.top.visualViewport.height);
+      expect(payload.viewportHeight).to.deep.equal(getWindowTop().visualViewport.height);
     });
 
     it('should add viewportWidth info to payload', function () {
@@ -367,7 +407,7 @@ describe('teadsBidAdapter', () => {
       const payload = JSON.parse(request.data);
 
       expect(payload.viewportWidth).to.exist;
-      expect(payload.viewportWidth).to.deep.equal(window.top.visualViewport.width);
+      expect(payload.viewportWidth).to.deep.equal(getWindowTop().visualViewport.width);
     });
 
     it('should add viewportHeight info to payload', function () {
@@ -375,35 +415,40 @@ describe('teadsBidAdapter', () => {
       const payload = JSON.parse(request.data);
 
       expect(payload.viewportHeight).to.exist;
-      expect(payload.viewportHeight).to.deep.equal(window.top.visualViewport.height);
+      expect(payload.viewportHeight).to.deep.equal(getWindowTop().visualViewport.height);
     });
 
-    it('should add hardwareConcurrency info to payload', function () {
-      const request = spec.buildRequests(bidRequests, bidderRequestDefault);
+    it('should add ortb2 device data to payload', function () {
+      const ortb2DeviceBidderRequest = {
+        ...bidderRequestDefault,
+        ...{
+          ortb2: {
+            device: {
+              w: 980,
+              h: 1720,
+              dnt: 0,
+              ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/125.0.6422.80 Mobile/15E148 Safari/604.1',
+              language: 'en',
+              devicetype: 1,
+              make: 'Apple',
+              model: 'iPhone 12 Pro Max',
+              os: 'iOS',
+              osv: '17.4',
+              ext: { fiftyonedegrees_deviceId: '17595-133085-133468-18092' },
+            },
+          },
+        },
+      };
+      const request = spec.buildRequests(bidRequests, ortb2DeviceBidderRequest);
       const payload = JSON.parse(request.data);
-      const hardwareConcurrency = window.top.navigator?.hardwareConcurrency
 
-      if (hardwareConcurrency) {
-        expect(payload.hardwareConcurrency).to.exist;
-        expect(payload.hardwareConcurrency).to.deep.equal(hardwareConcurrency);
-      } else expect(payload.hardwareConcurrency).to.not.exist
-    });
-
-    it('should add deviceMemory info to payload', function () {
-      const request = spec.buildRequests(bidRequests, bidderRequestDefault);
-      const payload = JSON.parse(request.data);
-      const deviceMemory = window.top.navigator.deviceMemory
-
-      if (deviceMemory) {
-        expect(payload.deviceMemory).to.exist;
-        expect(payload.deviceMemory).to.deep.equal(deviceMemory);
-      } else expect(payload.deviceMemory).to.not.exist;
+      expect(payload.device).to.deep.equal(ortb2DeviceBidderRequest.ortb2.device);
     });
 
     describe('pageTitle', function () {
       it('should add pageTitle info to payload based on document title', function () {
         const testText = 'This is a title';
-        sandbox.stub(window.top.document, 'title').value(testText);
+        sandbox.stub(getWindowTop().document, 'title').value(testText);
 
         const request = spec.buildRequests(bidRequests, bidderRequestDefault);
         const payload = JSON.parse(request.data);
@@ -414,8 +459,8 @@ describe('teadsBidAdapter', () => {
 
       it('should add pageTitle info to payload based on open-graph title', function () {
         const testText = 'This is a title from open-graph';
-        sandbox.stub(window.top.document, 'title').value('');
-        sandbox.stub(window.top.document, 'querySelector').withArgs('meta[property="og:title"]').returns({ content: testText });
+        sandbox.stub(getWindowTop().document, 'title').value('');
+        sandbox.stub(getWindowTop().document.head, 'querySelector').withArgs('meta[property="og:title"]').returns({ content: testText });
 
         const request = spec.buildRequests(bidRequests, bidderRequestDefault);
         const payload = JSON.parse(request.data);
@@ -426,7 +471,7 @@ describe('teadsBidAdapter', () => {
 
       it('should add pageTitle info to payload sliced on 300 first characters', function () {
         const testText = Array(500).join('a');
-        sandbox.stub(window.top.document, 'title').value(testText);
+        sandbox.stub(getWindowTop().document, 'title').value(testText);
 
         const request = spec.buildRequests(bidRequests, bidderRequestDefault);
         const payload = JSON.parse(request.data);
@@ -435,9 +480,9 @@ describe('teadsBidAdapter', () => {
         expect(payload.pageTitle).to.have.length(300);
       });
 
-      it('should add pageTitle info to payload when fallbacking from window.top', function () {
+      it('should add pageTitle info to payload when fallbacking from getWindowTop()', function () {
         const testText = 'This is a fallback title';
-        sandbox.stub(window.top.document, 'querySelector').throws();
+        stubInaccessibleTop();
         sandbox.stub(document, 'title').value(testText);
 
         const request = spec.buildRequests(bidRequests, bidderRequestDefault);
@@ -446,12 +491,23 @@ describe('teadsBidAdapter', () => {
         expect(payload.pageTitle).to.exist;
         expect(payload.pageTitle).to.deep.equal(testText);
       });
+
+      it('should not send pageTitle when transmitPageDetail is denied', function () {
+        sandbox.stub(getWindowTop().document, 'title').value('This is a title');
+        config.setConfig({ pageDetail: { reduce: true } });
+        try {
+          const payload = JSON.parse(spec.buildRequests(bidRequests, bidderRequestDefault).data);
+          expect(payload.pageTitle).to.equal('');
+        } finally {
+          config.resetConfig();
+        }
+      });
     });
 
     describe('pageDescription', function () {
       it('should add pageDescription info to payload based on open-graph description', function () {
         const testText = 'This is a description';
-        sandbox.stub(window.top.document, 'querySelector').withArgs('meta[name="description"]').returns({ content: testText });
+        sandbox.stub(getWindowTop().document.head, 'querySelector').withArgs('meta[name="description"]').returns({ content: testText });
 
         const request = spec.buildRequests(bidRequests, bidderRequestDefault);
         const payload = JSON.parse(request.data);
@@ -462,7 +518,7 @@ describe('teadsBidAdapter', () => {
 
       it('should add pageDescription info to payload based on open-graph description', function () {
         const testText = 'This is a description from open-graph';
-        sandbox.stub(window.top.document, 'querySelector').withArgs('meta[property="og:description"]').returns({ content: testText });
+        sandbox.stub(getWindowTop().document.head, 'querySelector').withArgs('meta[property="og:description"]').returns({ content: testText });
 
         const request = spec.buildRequests(bidRequests, bidderRequestDefault);
         const payload = JSON.parse(request.data);
@@ -473,7 +529,7 @@ describe('teadsBidAdapter', () => {
 
       it('should add pageDescription info to payload sliced on 300 first characters', function () {
         const testText = Array(500).join('a');
-        sandbox.stub(window.top.document, 'querySelector').withArgs('meta[name="description"]').returns({ content: testText });
+        sandbox.stub(getWindowTop().document.head, 'querySelector').withArgs('meta[name="description"]').returns({ content: testText });
 
         const request = spec.buildRequests(bidRequests, bidderRequestDefault);
         const payload = JSON.parse(request.data);
@@ -482,16 +538,35 @@ describe('teadsBidAdapter', () => {
         expect(payload.pageDescription).to.have.length(300);
       });
 
-      it('should add pageDescription info to payload when fallbacking from window.top', function () {
+      it('should add pageDescription info to payload when fallbacking from getWindowTop()', function () {
         const testText = 'This is a fallback description';
-        sandbox.stub(window.top.document, 'querySelector').throws();
-        sandbox.stub(document, 'querySelector').withArgs('meta[name="description"]').returns({ content: testText });
+        stubInaccessibleTop();
+        sandbox.stub(document.head, 'querySelector').withArgs('meta[name="description"]').returns({ content: testText });
 
         const request = spec.buildRequests(bidRequests, bidderRequestDefault);
         const payload = JSON.parse(request.data);
 
         expect(payload.pageDescription).to.exist;
         expect(payload.pageDescription).to.deep.equal(testText);
+      });
+
+      it('should not fall back to open-graph when the description tag is empty', function () {
+        const qs = sandbox.stub(getWindowTop().document.head, 'querySelector');
+        qs.withArgs('meta[name="description"]').returns({ content: '' });
+        qs.withArgs('meta[property="og:description"]').returns({ content: 'This is a description from open-graph' });
+        const payload = JSON.parse(spec.buildRequests(bidRequests, bidderRequestDefault).data);
+        expect(payload.pageDescription).to.equal('');
+      });
+
+      it('should not send pageDescription when transmitPageDetail is denied', function () {
+        sandbox.stub(getWindowTop().document.head, 'querySelector').withArgs('meta[name="description"]').returns({ content: 'This is a description' });
+        config.setConfig({ pageDetail: { reduce: true } });
+        try {
+          const payload = JSON.parse(spec.buildRequests(bidRequests, bidderRequestDefault).data);
+          expect(payload.pageDescription).to.equal('');
+        } finally {
+          config.resetConfig();
+        }
       });
     });
 
@@ -530,8 +605,8 @@ describe('teadsBidAdapter', () => {
     });
 
     it('should send GDPR to endpoint with 11 status', function() {
-      let consentString = 'JRJ8RKfDeBNsERRDCSAAZ+A==';
-      let bidderRequest = {
+      const consentString = 'JRJ8RKfDeBNsERRDCSAAZ+A==';
+      const bidderRequest = {
         'auctionId': '1d1a030790a475',
         'bidderRequestId': '22edbae2733bf6',
         'timeout': 3000,
@@ -555,8 +630,8 @@ describe('teadsBidAdapter', () => {
     });
 
     it('should send GDPR TCF2 to endpoint with 12 status', function() {
-      let consentString = 'JRJ8RKfDeBNsERRDCSAAZ+A==';
-      let bidderRequest = {
+      const consentString = 'JRJ8RKfDeBNsERRDCSAAZ+A==';
+      const bidderRequest = {
         'auctionId': '1d1a030790a475',
         'bidderRequestId': '22edbae2733bf6',
         'timeout': 3000,
@@ -580,7 +655,7 @@ describe('teadsBidAdapter', () => {
     });
 
     it('should send GDPR to endpoint with 22 status', function() {
-      let bidderRequest = {
+      const bidderRequest = {
         'auctionId': '1d1a030790a475',
         'bidderRequestId': '22edbae2733bf6',
         'timeout': 3000,
@@ -602,8 +677,8 @@ describe('teadsBidAdapter', () => {
     });
 
     it('should send GDPR to endpoint with 0 status', function() {
-      let consentString = 'JRJ8RKfDeBNsERRDCSAAZ+A==';
-      let bidderRequest = {
+      const consentString = 'JRJ8RKfDeBNsERRDCSAAZ+A==';
+      const bidderRequest = {
         'auctionId': '1d1a030790a475',
         'bidderRequestId': '22edbae2733bf6',
         'timeout': 3000,
@@ -627,7 +702,7 @@ describe('teadsBidAdapter', () => {
     });
 
     it('should send GDPR to endpoint with 0 status when gdprApplies = false (vendorData = undefined)', function() {
-      let bidderRequest = {
+      const bidderRequest = {
         'auctionId': '1d1a030790a475',
         'bidderRequestId': '22edbae2733bf6',
         'timeout': 3000,
@@ -649,8 +724,8 @@ describe('teadsBidAdapter', () => {
     });
 
     it('should send GDPR to endpoint with 12 status when apiVersion = 0', function() {
-      let consentString = 'JRJ8RKfDeBNsERRDCSAAZ+A==';
-      let bidderRequest = {
+      const consentString = 'JRJ8RKfDeBNsERRDCSAAZ+A==';
+      const bidderRequest = {
         'auctionId': '1d1a030790a475',
         'bidderRequestId': '22edbae2733bf6',
         'timeout': 3000,
@@ -686,14 +761,20 @@ describe('teadsBidAdapter', () => {
 
     it('should add schain info to payload if available', function () {
       const bidRequest = Object.assign({}, bidRequests[0], {
-        schain: {
-          ver: '1.0',
-          complete: 1,
-          nodes: [{
-            asi: 'example.com',
-            sid: '00001',
-            hp: 1
-          }]
+        ortb2: {
+          source: {
+            ext: {
+              schain: {
+                ver: '1.0',
+                complete: 1,
+                nodes: [{
+                  asi: 'example.com',
+                  sid: '00001',
+                  hp: 1
+                }]
+              }
+            }
+          }
         }
       });
 
@@ -720,20 +801,20 @@ describe('teadsBidAdapter', () => {
               source: 2,
               platform: {
                 brand: 'macOS',
-                version: [ '12', '4', '0' ]
+                version: ['12', '4', '0']
               },
               browsers: [
                 {
                   brand: 'Chromium',
-                  version: [ '106', '0', '5249', '119' ]
+                  version: ['106', '0', '5249', '119']
                 },
                 {
                   brand: 'Google Chrome',
-                  version: [ '106', '0', '5249', '119' ]
+                  version: ['106', '0', '5249', '119']
                 },
                 {
                   brand: 'Not;A=Brand',
-                  version: [ '99', '0', '0', '0' ]
+                  version: ['99', '0', '0', '0']
                 }
               ],
               mobile: 0,
@@ -753,20 +834,20 @@ describe('teadsBidAdapter', () => {
         source: 2,
         platform: {
           brand: 'macOS',
-          version: [ '12', '4', '0' ]
+          version: ['12', '4', '0']
         },
         browsers: [
           {
             brand: 'Chromium',
-            version: [ '106', '0', '5249', '119' ]
+            version: ['106', '0', '5249', '119']
           },
           {
             brand: 'Google Chrome',
-            version: [ '106', '0', '5249', '119' ]
+            version: ['106', '0', '5249', '119']
           },
           {
             brand: 'Not;A=Brand',
-            version: [ '99', '0', '0', '0' ]
+            version: ['99', '0', '0', '0']
           }
         ],
         mobile: 0,
@@ -816,6 +897,11 @@ describe('teadsBidAdapter', () => {
       checkMediaTypesSizes(hybridMediaTypes, ['46x48', '50x34', '45x45']);
     });
 
+    const toEid = (sourceId, value) => ({
+      source: sourceId,
+      uids: [{ id: value }]
+    });
+
     describe('User IDs', function () {
       const baseBidRequest = {
         'bidder': 'teads',
@@ -833,24 +919,23 @@ describe('teadsBidAdapter', () => {
       };
 
       const userIdModules = {
-        unifiedId2: {uid2: {id: 'unifiedId2-id'}},
-        liveRampId: {idl_env: 'liveRampId-id'},
-        lotamePanoramaId: {lotamePanoramaId: 'lotamePanoramaId-id'},
-        id5Id: {id5id: {uid: 'id5Id-id'}},
-        criteoId: {criteoId: 'criteoId-id'},
-        yahooConnectId: {connectId: 'yahooConnectId-id'},
-        quantcastId: {quantcastId: 'quantcastId-id'},
-        epsilonPublisherLinkId: {publinkId: 'epsilonPublisherLinkId-id'},
-        publisherFirstPartyViewerId: {pubcid: 'publisherFirstPartyViewerId-id'},
-        merkleId: {merkleId: {id: 'merkleId-id'}},
-        kinessoId: {kpuid: 'kinessoId-id'}
+        unifiedId2: toEid('uidapi.com', 'unifiedId2-id'),
+        liveRampId: toEid('liveramp.com', 'liveRampId-id'),
+        lotamePanoramaId: toEid('crwdcntrl.net', 'lotamePanoramaId-id'),
+        id5Id: toEid('id5-sync.com', 'id5Id-id'),
+        criteoId: toEid('criteo.com', 'criteoId-id'),
+        yahooConnectId: toEid('yahoo.com', 'yahooConnectId-id'),
+        epsilonPublisherLinkId: toEid('epsilon.com', 'epsilonPublisherLinkId-id'),
+        publisherFirstPartyViewerId: toEid('pubcid.org', 'publisherFirstPartyViewerId-id'),
+        merkleId: toEid('merkleinc.com', 'merkleId-id'),
+        kinessoId: toEid('kpuid.com', 'kinessoId-id')
       };
 
       describe('User Id Modules', function () {
         it(`should not add param to payload if user id system is not enabled`, function () {
           const bidRequest = {
             ...baseBidRequest,
-            userId: {} // no property -> assumption that the system is disabled
+            userIdAsEids: [] // no property -> assumption that the system is disabled
           };
 
           const request = spec.buildRequests([bidRequest], bidderRequestDefault);
@@ -859,6 +944,7 @@ describe('teadsBidAdapter', () => {
           for (const userId in userIdModules) {
             expect(payload, userId).not.to.have.property(userId);
           }
+          expect(payload['eids']).to.deep.equal([]);
         });
 
         it(`should not add param to payload if user id field is absent`, function () {
@@ -868,15 +954,17 @@ describe('teadsBidAdapter', () => {
           for (const userId in userIdModules) {
             expect(payload, userId).not.to.have.property(userId);
           }
+          expect(payload['eids']).to.deep.equal([]);
         });
 
         it(`should not add param to payload if user id is enabled but there is no value`, function () {
+          const userIdAsEids = [
+            toEid('idl_env', ''),
+            toEid('pubcid.org', 'publisherFirstPartyViewerId-id')
+          ];
           const bidRequest = {
             ...baseBidRequest,
-            userId: {
-              idl_env: '',
-              pubcid: 'publisherFirstPartyViewerId-id'
-            }
+            userIdAsEids
           };
 
           const request = spec.buildRequests([bidRequest], bidderRequestDefault);
@@ -884,19 +972,15 @@ describe('teadsBidAdapter', () => {
 
           expect(payload).not.to.have.property('liveRampId');
           expect(payload['publisherFirstPartyViewerId']).to.equal('publisherFirstPartyViewerId-id');
+          expect(payload['eids']).to.deep.equal(userIdAsEids);
         });
 
         it(`should add userId param to payload for each enabled user id system`, function () {
-          let userIdObject = {};
-          for (const userId in userIdModules) {
-            userIdObject = {
-              ...userIdObject,
-              ...userIdModules[userId]
-            }
-          }
+          const userIdAsEidsObject = Object.values(userIdModules);
+
           const bidRequest = {
             ...baseBidRequest,
-            userId: userIdObject
+            userIdAsEids: userIdAsEidsObject
           };
 
           const request = spec.buildRequests([bidRequest], bidderRequestDefault);
@@ -908,13 +992,13 @@ describe('teadsBidAdapter', () => {
           expect(payload['id5Id']).to.equal('id5Id-id');
           expect(payload['criteoId']).to.equal('criteoId-id');
           expect(payload['yahooConnectId']).to.equal('yahooConnectId-id');
-          expect(payload['quantcastId']).to.equal('quantcastId-id');
           expect(payload['epsilonPublisherLinkId']).to.equal('epsilonPublisherLinkId-id');
           expect(payload['publisherFirstPartyViewerId']).to.equal('publisherFirstPartyViewerId-id');
           expect(payload['merkleId']).to.equal('merkleId-id');
           expect(payload['kinessoId']).to.equal('kinessoId-id');
+          expect(payload['eids']).to.deep.equal(Object.values(userIdModules));
         });
-      })
+      });
 
       describe('First-party cookie Teads ID', function () {
         it('should not add firstPartyCookieTeadsId param to payload if cookies are not enabled' +
@@ -923,9 +1007,9 @@ describe('teadsBidAdapter', () => {
 
           const bidRequest = {
             ...baseBidRequest,
-            userId: {
-              pubcid: 'publisherFirstPartyViewerId-id'
-            }
+            userIdAsEids: [
+              toEid('pubcid.org', 'publisherFirstPartyViewerId-id')
+            ]
           };
 
           const request = spec.buildRequests([bidRequest], bidderRequestDefault);
@@ -941,9 +1025,9 @@ describe('teadsBidAdapter', () => {
 
           const bidRequest = {
             ...baseBidRequest,
-            userId: {
-              pubcid: 'publisherFirstPartyViewerId-id'
-            }
+            userIdAsEids: [
+              toEid('pubcid.org', 'publisherFirstPartyViewerId-id')
+            ]
           };
 
           const request = spec.buildRequests([bidRequest], bidderRequestDefault);
@@ -959,9 +1043,9 @@ describe('teadsBidAdapter', () => {
 
           const bidRequest = {
             ...baseBidRequest,
-            userId: {
-              pubcid: 'publisherFirstPartyViewerId-id'
-            }
+            userIdAsEids: [
+              toEid('pubcid.org', 'publisherFirstPartyViewerId-id')
+            ]
           };
 
           const request = spec.buildRequests([bidRequest], bidderRequestDefault);
@@ -978,10 +1062,10 @@ describe('teadsBidAdapter', () => {
 
           const bidRequest = {
             ...baseBidRequest,
-            userId: {
-              pubcid: 'publisherFirstPartyViewerId-id',
-              teadsId: 'teadsId-fake-id'
-            }
+            userIdAsEids: [
+              toEid('pubcid.org', 'publisherFirstPartyViewerId-id'),
+              toEid('teads.com', 'teadsId-fake-id')
+            ]
           };
 
           const request = spec.buildRequests([bidRequest], bidderRequestDefault);
@@ -991,10 +1075,34 @@ describe('teadsBidAdapter', () => {
           expect(payload.firstPartyCookieTeadsId).to.equal('teadsId-fake-id');
         });
       });
+
+      describe('Outbrain Id', function () {
+        it('should pass null to outbrain id if it\'s not available from local storage', function () {
+          const bidRequest = baseBidRequest;
+
+          const request = spec.buildRequests([bidRequest], bidderRequestDefault);
+
+          const payload = JSON.parse(request.data);
+
+          expect(payload.outbrainId).to.be.null;
+        });
+
+        it('should add outbrain id if it\'s available from local storage', function () {
+          sandbox.stub(storage, 'getDataFromLocalStorage').withArgs('OB-USER-TOKEN').returns('outbrain-id');
+
+          const bidRequest = baseBidRequest;
+
+          const request = spec.buildRequests([bidRequest], bidderRequestDefault);
+
+          const payload = JSON.parse(request.data);
+
+          expect(payload.outbrainId).to.equal('outbrain-id');
+        });
+      });
     });
 
     describe('Global Placement Id', function () {
-      let bidRequests = [
+      const bidRequests = [
         {
           'bidder': 'teads',
           'params': {
@@ -1132,11 +1240,60 @@ describe('teadsBidAdapter', () => {
       const defaultRequest = spec.buildRequests(bidRequests, bidderRequestDefault);
       expect(JSON.parse(defaultRequest.data).dsa).to.not.exist;
     });
+
+    it('should add coppa to payload when coppa applies', function () {
+      const bidRequestWithCoppa = Object.assign({}, bidderRequestDefault, {
+        ortb2: {
+          regs: {
+            coppa: 1
+          }
+        }
+      });
+
+      const requestWithCoppa = spec.buildRequests(bidRequests, bidRequestWithCoppa);
+
+      expect(JSON.parse(requestWithCoppa.data).coppa).to.equal(1);
+    });
+
+    it('should not add coppa to payload when coppa does not apply or is not set', function () {
+      const bidRequestWithoutCoppa = Object.assign({}, bidderRequestDefault, {
+        ortb2: {
+          regs: {
+            coppa: 0
+          }
+        }
+      });
+
+      const requestWithoutCoppa = spec.buildRequests(bidRequests, bidRequestWithoutCoppa);
+      expect(JSON.parse(requestWithoutCoppa.data).coppa).to.not.exist;
+
+      const defaultRequest = spec.buildRequests(bidRequests, bidderRequestDefault);
+      expect(JSON.parse(defaultRequest.data).coppa).to.not.exist;
+    });
+
+    it('should include timeout in the payload when provided', function() {
+      const bidderRequest = {
+        timeout: 3000
+      };
+      const request = spec.buildRequests(bidRequests, bidderRequest);
+      const payload = JSON.parse(request.data);
+
+      expect(payload.timeout).to.exist;
+      expect(payload.timeout).to.equal(3000);
+    });
+
+    it('should set timeout to undefined in the payload when not provided', function() {
+      const bidderRequest = {};
+      const request = spec.buildRequests(bidRequests, bidderRequest);
+      const payload = JSON.parse(request.data);
+
+      expect(payload.timeout).to.be.undefined;
+    });
   });
 
   describe('interpretResponse', function() {
     it('should get correct bid responses', function() {
-      let bids = {
+      const bids = {
         'body': {
           'responses': [{
             'ad': AD_SCRIPT,
@@ -1175,7 +1332,7 @@ describe('teadsBidAdapter', () => {
           }]
         }
       };
-      let expectedResponse = [
+      const expectedResponse = [
         {
           'cpm': 0.5,
           'width': 300,
@@ -1215,15 +1372,14 @@ describe('teadsBidAdapter', () => {
           'placementId': 34,
           'dealId': 'ABC_123'
         }
-      ]
-      ;
+      ];
 
-      let result = spec.interpretResponse(bids);
+      const result = spec.interpretResponse(bids);
       expect(result).to.eql(expectedResponse);
     });
 
     it('should filter bid responses with needAutoplay:true when autoplay is disabled', function() {
-      let bids = {
+      const bids = {
         'body': {
           'responses': [{
             'ad': AD_SCRIPT,
@@ -1261,7 +1417,7 @@ describe('teadsBidAdapter', () => {
           }]
         }
       };
-      let expectedResponse = [{
+      const expectedResponse = [{
         'cpm': 0.5,
         'width': 350,
         'height': 200,
@@ -1276,24 +1432,23 @@ describe('teadsBidAdapter', () => {
         'creativeId': 'fs3ff',
         'placementId': 34
       }
-      ]
-      ;
+      ];
 
       const isAutoplayEnabledStub = sinon.stub(autoplay, 'isAutoplayEnabled');
       isAutoplayEnabledStub.returns(false);
-      let result = spec.interpretResponse(bids);
+      const result = spec.interpretResponse(bids);
       isAutoplayEnabledStub.restore();
       expect(result).to.eql(expectedResponse);
     });
 
     it('handles nobid responses', function() {
-      let bids = {
+      const bids = {
         'body': {
           'responses': []
         }
       };
 
-      let result = spec.interpretResponse(bids);
+      const result = spec.interpretResponse(bids);
       expect(result.length).to.equal(0);
     });
   });

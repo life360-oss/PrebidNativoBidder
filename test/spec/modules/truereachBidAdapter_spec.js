@@ -17,7 +17,7 @@ describe('truereachBidAdapterTests', function () {
   });
 
   it('validate_generated_params', function () {
-    let bidRequestData = [{
+    const bidRequestData = [{
       bidId: '34ce3f3b15190a',
       mediaTypes: {
         banner: {
@@ -31,17 +31,26 @@ describe('truereachBidAdapterTests', function () {
       sizes: [[300, 250]]
     }];
 
-    let request = spec.buildRequests(bidRequestData, {});
-    let req_data = request.data;
+    const bidderRequest = {
+      ortb2: {
+        device: {
+          ua: 'Mozilla/5.0 (test)'
+        }
+      }
+    };
+
+    const request = spec.buildRequests(bidRequestData, bidderRequest);
+    const req_data = request.data;
 
     expect(request.method).to.equal('POST');
     expect(req_data.imp[0].id).to.equal('34ce3f3b15190a');
     expect(req_data.imp[0].banner.w).to.equal(300);
     expect(req_data.imp[0].banner.h).to.equal(250);
+    expect(req_data.device.ua).to.equal('Mozilla/5.0 (test)');
   });
 
   it('validate_response_params', function () {
-    let serverResponse = {
+    const serverResponse = {
       body: {
         'id': '34ce3f3b15190a',
         'seatbid': [{
@@ -64,9 +73,9 @@ describe('truereachBidAdapterTests', function () {
       }
     };
 
-    let bids = spec.interpretResponse(serverResponse, {});
+    const bids = spec.interpretResponse(serverResponse, {});
     expect(bids).to.have.lengthOf(1);
-    let bid = bids[0];
+    const bid = bids[0];
     expect(bid.requestId).to.equal('34ce3f3b15190a');
     expect(bid.cpm).to.equal(2.55);
     expect(bid.currency).to.equal('USD');
@@ -82,8 +91,8 @@ describe('truereachBidAdapterTests', function () {
   describe('user_sync', function() {
     const user_sync_url = 'https://ads-sg.momagic.com/jsp/usersync.jsp';
     it('register_iframe_pixel_if_iframeEnabled_is_true', function() {
-      let syncs = spec.getUserSyncs(
-        {iframeEnabled: true}
+      const syncs = spec.getUserSyncs(
+        { iframeEnabled: true }
       );
       expect(syncs).to.be.an('array');
       expect(syncs.length).to.equal(1);
@@ -92,11 +101,18 @@ describe('truereachBidAdapterTests', function () {
     });
 
     it('if_pixelEnabled_is_true', function() {
-      let syncs = spec.getUserSyncs(
-        {pixelEnabled: true}
+      const syncs = spec.getUserSyncs(
+        { pixelEnabled: true }
       );
       expect(syncs).to.be.an('array');
       expect(syncs.length).to.equal(0);
     });
+  });
+});
+
+describe('truereachBidAdapter consent IDs', function () {
+  it('declares its Google Additional Consent provider ID', function () {
+    expect(spec.acpId).to.equal(3196);
+    expect(spec.gvlid).to.be.undefined;
   });
 });

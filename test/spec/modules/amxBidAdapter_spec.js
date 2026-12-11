@@ -5,6 +5,9 @@ import { BANNER, VIDEO } from 'src/mediaTypes.js';
 import { config } from 'src/config.js';
 import { server } from 'test/mocks/xhr.js';
 import * as utils from 'src/utils.js';
+import { getGlobal } from '../../../src/prebidGlobal.js';
+
+import { getGlobalVarName } from '../../../src/buildOptions.js';
 
 const sampleRequestId = '82c91e127a9b93e';
 const sampleDisplayAd = `<script src='https://assets.a-mo.net/tmode.v1.js'></script>`;
@@ -114,13 +117,11 @@ const sampleBidRequestVideo = {
   ...sampleBidRequestBase,
   bidId: sampleRequestId + '_video',
   sizes: [[300, 150]],
-  schain: schainConfig,
+  ortb2: { source: { ext: { schain: schainConfig } } },
   mediaTypes: {
     [VIDEO]: {
       sizes: [[360, 250]],
-      context: 'adpod',
-      adPodDurationSec: 90,
-      contentMode: 'live',
+      context: 'video'
     },
   },
 };
@@ -260,7 +261,7 @@ describe('AmxBidAdapter', () => {
         sampleBidderRequest
       );
       expect(prebidVersion).to.equal('$prebid.version$');
-      expect(prebidGlobal).to.equal('$$PREBID_GLOBAL$$');
+      expect(prebidGlobal).to.equal(getGlobalVarName());
     });
 
     it('reads test mode from the first bid request', () => {
@@ -292,17 +293,35 @@ describe('AmxBidAdapter', () => {
       expect(data.ri.c).to.equal(sampleBidderRequest.refererInfo.canonicalUrl);
     });
 
-    it('if prebid is in an iframe, will use the frame url as domain, if the topmost is not avialable', () => {
+    it('if the topmost location is not available, will use the frame location from refererInfo, not the browser', () => {
       const { data } = spec.buildRequests([sampleBidRequestBase], {
         ...sampleBidderRequest,
         refererInfo: {
           location: null,
           topmostLocation: null,
+          frameLocation: 'https://frame.example:8443/ad.html',
           ref: 'http://search-traffic-source.com',
         },
       });
-      expect(data.do).to.equal('localhost');
+      expect(data.do).to.equal('frame.example');
+      expect(data.b).to.equal('frame.example:8443');
+      expect(data.u).to.equal('https://frame.example:8443/ad.html');
       expect(data.re).to.equal('http://search-traffic-source.com');
+    });
+
+    it('sends no domain or page if refererInfo has neither the topmost nor the frame location', () => {
+      const { data } = spec.buildRequests([sampleBidRequestBase], {
+        ...sampleBidderRequest,
+        refererInfo: {
+          location: null,
+          topmostLocation: null,
+          frameLocation: null,
+          ref: null,
+        },
+      });
+      expect(data.do).to.equal('');
+      expect(data.b).to.equal('');
+      expect(data.u).to.equal('');
     });
 
     it('if prebid is in an iframe, will use the topmost url as domain', () => {
@@ -392,6 +411,23 @@ describe('AmxBidAdapter', () => {
               bidders: ['amx'],
             },
             iframe: {
+              bidders: '*',
+              filter: 'include',
+            },
+          },
+          { ...base, t: 3 },
+        ],
+        [
+          {
+            all: {
+              bidders: ['amx'],
+            },
+          },
+          { ...base, t: 3 },
+        ],
+        [
+          {
+            all: {
               bidders: '*',
               filter: 'include',
             },
@@ -540,9 +576,7 @@ describe('AmxBidAdapter', () => {
         sc: schainConfig,
         vd: {
           sizes: [[360, 250]],
-          context: 'adpod',
-          adPodDurationSec: 90,
-          contentMode: 'live',
+          context: 'video',
         },
         tf: 0,
         f: 0.5,
@@ -582,52 +616,86 @@ describe('AmxBidAdapter', () => {
       expect(parsed).to.eql([]);
     });
 
-    it('will read an bidderCode override from bid.ext.prebid.meta', () => {
-      const currentConfig = config.getConfig();
-      config.setConfig({
-        ...currentConfig,
-        bidderSettings: {
-          amx: {
-            allowAlternateBidderCodes: true
-          }
-        }
-      });
-
-      const parsed = spec.interpretResponse(
-        { body: {
-          ...sampleServerResponse,
-          r: {
-            [sampleRequestId]: [{
-              ...sampleServerResponse.r[sampleRequestId][0],
-              b: [{
-                ...sampleServerResponse.r[sampleRequestId][0].b[0],
-                ext: {
-                  bc: 'amx-pmp',
-                  ds: 'example',
-                }
-              }]
-            }]
-          }}},
-        baseRequest
-      );
-
-      config.setConfig(currentConfig);
-      expect(parsed.length).to.equal(1); // we removed one
-
-      // we should have display, video, display
-      expect(parsed[0]).to.deep.equal({
-        ...baseBidResponse,
-        meta: {
-          ...baseBidResponse.meta,
-          mediaType: BANNER,
-          demandSource: 'example'
+    const cases = [
+      [
+        'pbjs.bidderSettings',
+        (conf) => {
+          const before = getGlobal().bidderSettings;
+          getGlobal().bidderSettings = conf;
+          return before;
         },
-        mediaType: BANNER,
-        bidderCode: 'amx-pmp',
-        width: 300,
-        height: 600, // from the bid itself
-        ttl: 90,
-        ad: sampleDisplayAd,
+        (before) => {
+          getGlobal().bidderSettings = before;
+        },
+      ],
+      [
+        'setConfig / bidderSettings (legacy)',
+        (conf) => {
+          const before = config.getConfig();
+          config.setConfig({
+            bidderSettings: conf,
+          });
+
+          return before;
+        },
+        (before) => {
+          config.setConfig(before);
+        },
+      ],
+    ];
+
+    cases.forEach(([name, setup, teardown]) => {
+      it(`will read an bidderCode override from bid.ext.prebid.meta, set with ${name}`, () => {
+        const currentConfig = setup({
+          amx: {
+            allowAlternateBidderCodes: true,
+          },
+        });
+        const parsed = spec.interpretResponse(
+          {
+            body: {
+              ...sampleServerResponse,
+              r: {
+                [sampleRequestId]: [
+                  {
+                    ...sampleServerResponse.r[sampleRequestId][0],
+                    b: [
+                      {
+                        ...sampleServerResponse.r[sampleRequestId][0].b[0],
+                        ext: {
+                          bc: 'amx-pmp',
+                          ds: 'example',
+                          dsp: 'example-dsp',
+                        },
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+          baseRequest
+        );
+
+        teardown(currentConfig);
+        expect(parsed.length).to.equal(1); // we removed one
+
+        // we should have display, video, display
+        expect(parsed[0]).to.deep.equal({
+          ...baseBidResponse,
+          meta: {
+            ...baseBidResponse.meta,
+            mediaType: BANNER,
+            demandSource: 'example',
+            networkId: 'example-dsp',
+          },
+          mediaType: BANNER,
+          bidderCode: 'amx-pmp',
+          width: 300,
+          height: 600, // from the bid itself
+          ttl: 90,
+          ad: sampleDisplayAd,
+        });
       });
     });
 
@@ -758,29 +826,50 @@ describe('AmxBidAdapter', () => {
       ]);
 
       const [request] = server.requests;
-      request.respond(204, {'Content-Type': 'text/html'}, null);
+      request.respond(204, { 'Content-Type': 'text/html' }, null);
       expect(request.url).to.equal('https://1x1.a-mo.net/e');
 
       if (typeof Request !== 'undefined' && 'keepalive' in Request.prototype) {
         expect(request.fetch.request.keepalive).to.equal(true);
       }
 
-      const {c: common, e: events} = JSON.parse(request.requestBody)
+      const { c: common, e: events } = JSON.parse(request.requestBody);
       expect(common).to.deep.equal({
         V: '$prebid.version$',
-        vg: '$$PREBID_GLOBAL$$',
+        vg: getGlobalVarName(),
         U: null,
         re: 'https://example.com',
       });
 
       expect(events.length).to.equal(1);
       const [event] = events;
-      expect(event.n).to.equal('g_pbto')
+      expect(event.n).to.equal('g_pbto');
       expect(event.A).to.equal('example');
       expect(event.mid).to.equal('tag-id');
       expect(event.cn).to.equal(300);
       expect(event.bid).to.equal('test-bid-id');
       expect(event.a).to.equal('div-gpt-ad');
+    });
+
+    it('will report a timeout under the custom adUnitId, as the bid request does', () => {
+      spec.onTimeout([
+        {
+          bidder: 'example',
+          bidId: 'test-bid-id',
+          adUnitCode: 'div-gpt-ad',
+          params: {
+            tagId: 'tag-id',
+            adUnitId: 'custom-auid',
+          },
+          timeout: 300,
+          auctionId: utils.getUniqueIdentifierStr(),
+        },
+      ]);
+
+      const [request] = server.requests;
+      request.respond(204, { 'Content-Type': 'text/html' }, null);
+      const { e: [event] } = JSON.parse(request.requestBody);
+      expect(event.a).to.equal('custom-auid');
     });
 
     it('will log an event for prebid win', () => {

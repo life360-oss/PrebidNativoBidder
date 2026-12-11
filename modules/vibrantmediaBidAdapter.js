@@ -7,16 +7,17 @@ import { convertOrtbRequestToProprietaryNative } from '../src/native.js';
  * Note: Only BANNER and VIDEO are currently supported by the prebid server.
  */
 
-import {logError, triggerPixel} from '../src/utils.js';
-import {registerBidder} from '../src/adapters/bidderFactory.js';
-import {BANNER, NATIVE, VIDEO} from '../src/mediaTypes.js';
-import {OUTSTREAM} from '../src/video.js';
+import { getWinDimensions, logError, triggerPixel } from '../src/utils.js';
+import { registerBidder } from '../src/adapters/bidderFactory.js';
+import { BANNER, NATIVE, VIDEO } from '../src/mediaTypes.js';
+import { OUTSTREAM } from '../src/video.js';
 
 /**
  * @typedef {import('../src/adapters/bidderFactory.js').BidRequest} BidRequest
  * @typedef {import('../src/adapters/bidderFactory.js').Bid} Bid
  * @typedef {import('../src/adapters/bidderFactory.js').ServerResponse} ServerResponse
  * @typedef {import('../src/adapters/bidderFactory.js').BidderSpec} BidderSpec
+ * @typedef {import('../src/adapters/bidderFactory.js').BidderRequest} BidderRequest
  */
 
 const BIDDER_CODE = 'vibrantmedia';
@@ -47,17 +48,6 @@ const areValidSupportedMediaTypesPresent = function(bidRequest) {
 
     return false;
   });
-};
-
-/**
- * Returns whether the given URL contains just a domain, and not (for example) a subdirectory or query parameters.
- * @param {string} url the URL to check.
- * @returns {boolean} whether the URL contains just a domain.
- */
-const isBaseUrl = function(url) {
-  const urlMinusScheme = url.substring(url.indexOf('://') + 3);
-  const endOfDomain = urlMinusScheme.indexOf('/');
-  return (endOfDomain === -1) || (endOfDomain === (urlMinusScheme.length - 1));
 };
 
 const isValidPixelUrl = function (candidateUrl) {
@@ -125,21 +115,15 @@ export const spec = {
 
     const transformedBidRequests = transformBidRequests(validBidRequests);
 
-    var url = window.parent.location.href;
-
-    if ((window.self === window.top) && (!url || (url.substr(0, 4) !== 'http') || isBaseUrl(url))) {
-      url = document.URL;
-    }
-
-    url = encodeURIComponent(url);
+    const url = encodeURIComponent(bidderRequest?.refererInfo?.page || '');
 
     const prebidData = {
       url,
       gdpr: bidderRequest.gdprConsent,
       usp: bidderRequest.uspConsent,
       window: {
-        width: window.innerWidth,
-        height: window.innerHeight,
+        width: getWinDimensions().innerWidth,
+        height: getWinDimensions().innerHeight,
       },
       biddata: transformedBidRequests,
     };

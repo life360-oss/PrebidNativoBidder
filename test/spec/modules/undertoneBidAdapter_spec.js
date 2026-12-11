@@ -1,7 +1,8 @@
-import {expect} from 'chai';
-import {spec} from 'modules/undertoneBidAdapter.js';
-import {BANNER, VIDEO} from '../../../src/mediaTypes';
-import {deepClone} from '../../../src/utils';
+import { expect } from 'chai';
+import { spec } from 'modules/undertoneBidAdapter.js';
+import { BANNER, VIDEO } from '../../../src/mediaTypes.js';
+import { deepClone, getWinDimensions } from '../../../src/utils.js';
+import * as adUnits from 'src/utils/adUnits';
 
 const URL = 'https://hb.undertone.com/hb';
 const BIDDER_CODE = 'undertone';
@@ -65,9 +66,8 @@ const videoBidReq = [{
   },
   ortb2Imp: {
     ext: {
-      data: {
-        pbadslot: '/1111/pbadslot#728x90'
-      }
+      data: {},
+      gpid: '/1111/pbadslot#728x90'
     }
   },
   mediaTypes: {
@@ -117,7 +117,7 @@ const bidReq = [{
   sizes: [[1, 1]],
   bidId: '453cf42d72bb3c',
   auctionId: '6c22f5a5-59df-4dc6-b92c-f433bcf0a874',
-  schain: schainObj
+  ortb2: { source: { ext: { schain: schainObj } } }
 }];
 
 const supplyChainedBidReqs = [{
@@ -130,7 +130,7 @@ const supplyChainedBidReqs = [{
   sizes: [[300, 250], [300, 600]],
   bidId: '263be71e91dd9d',
   auctionId: '9ad1fa8d-2297-4660-a018-b39945054746',
-  schain: schainObj
+  ortb2: { source: { ext: { schain: schainObj } } }
 }, {
   adUnitCode: 'div-gpt-ad-1460505748561-0',
   bidder: BIDDER_CODE,
@@ -150,13 +150,7 @@ const bidReqUserIds = [{
   },
   sizes: [[300, 250], [300, 600]],
   bidId: '263be71e91dd9d',
-  auctionId: '9ad1fa8d-2297-4660-a018-b39945054746',
-  userId: {
-    idl_env: '1111',
-    tdid: '123456',
-    digitrustid: {data: {id: 'DTID', keyv: 4, privacy: {optout: false}, producer: 'ABC', version: 2}},
-    id5id: { uid: '1111' }
-  }
+  auctionId: '9ad1fa8d-2297-4660-a018-b39945054746'
 },
 {
   bidder: BIDDER_CODE,
@@ -287,7 +281,7 @@ const bidVideoResponse = [
 let element;
 let sandbox;
 
-let elementParent = {
+const elementParent = {
   offsetLeft: 100,
   offsetTop: 100,
   offsetHeight: 100,
@@ -310,11 +304,12 @@ describe('Undertone Adapter', () => {
         offsetLeft: 100,
         offsetTop: 100,
         offsetWidth: 300,
-        offsetHeight: 250
+        offsetHeight: 250,
+        getBoundingClientRect() { return { left: 100, top: 100, width: 300, height: 250 }; }
       };
 
-      sandbox = sinon.sandbox.create();
-      sandbox.stub(document, 'getElementById').withArgs('div-gpt-ad-1460505748561-0').returns(element);
+      sandbox = sinon.createSandbox();
+      sandbox.stub(adUnits, 'getAdUnitElement').returns(element);
     });
 
     afterEach(function() {
@@ -398,7 +393,7 @@ describe('Undertone Adapter', () => {
       const domainStart = bidderReq.refererInfo.topmostLocation.indexOf('//');
       const domainEnd = bidderReq.refererInfo.topmostLocation.indexOf('/', domainStart + 2);
       const domain = bidderReq.refererInfo.topmostLocation.substring(domainStart + 2, domainEnd);
-      let gdpr = bidderReqGdpr.gdprConsent.gdprApplies ? 1 : 0;
+      const gdpr = bidderReqGdpr.gdprConsent.gdprApplies ? 1 : 0;
       const REQ_URL = `${URL}?pid=${bidReq[0].params.publisherId}&domain=${domain}&gdpr=${gdpr}&gdprstr=${bidderReqGdpr.gdprConsent.consentString}`;
       expect(request.url).to.equal(REQ_URL);
       expect(request.method).to.equal('POST');
@@ -408,7 +403,7 @@ describe('Undertone Adapter', () => {
       const domainStart = bidderReq.refererInfo.topmostLocation.indexOf('//');
       const domainEnd = bidderReq.refererInfo.topmostLocation.indexOf('/', domainStart + 2);
       const domain = bidderReq.refererInfo.topmostLocation.substring(domainStart + 2, domainEnd);
-      let ccpa = bidderReqCcpa.uspConsent;
+      const ccpa = bidderReqCcpa.uspConsent;
       const REQ_URL = `${URL}?pid=${bidReq[0].params.publisherId}&domain=${domain}&ccpa=${ccpa}`;
       expect(request.url).to.equal(REQ_URL);
       expect(request.method).to.equal('POST');
@@ -418,8 +413,8 @@ describe('Undertone Adapter', () => {
       const domainStart = bidderReq.refererInfo.topmostLocation.indexOf('//');
       const domainEnd = bidderReq.refererInfo.topmostLocation.indexOf('/', domainStart + 2);
       const domain = bidderReq.refererInfo.topmostLocation.substring(domainStart + 2, domainEnd);
-      let ccpa = bidderReqCcpaAndGdpr.uspConsent;
-      let gdpr = bidderReqCcpaAndGdpr.gdprConsent.gdprApplies ? 1 : 0;
+      const ccpa = bidderReqCcpaAndGdpr.uspConsent;
+      const gdpr = bidderReqCcpaAndGdpr.gdprConsent.gdprApplies ? 1 : 0;
       const REQ_URL = `${URL}?pid=${bidReq[0].params.publisherId}&domain=${domain}&gdpr=${gdpr}&gdprstr=${bidderReqGdpr.gdprConsent.consentString}&ccpa=${ccpa}`;
       expect(request.url).to.equal(REQ_URL);
       expect(request.method).to.equal('POST');
@@ -488,23 +483,42 @@ describe('Undertone Adapter', () => {
       expect(bidVideo2.video.plcmt).to.equal(null);
       expect(bidVideo2.gpid).to.equal('/1111/pbadslot#728x90');
     });
-    it('should send all userIds data to server', function () {
-      const request = spec.buildRequests(bidReqUserIds, bidderReq);
+    it('should send ortb2 user eids as uids', function () {
+      const eids = [
+        { source: 'adserver.org', uids: [{ id: '123456', atype: 1, ext: { rtiPartner: 'TDID' } }] },
+        { source: 'pubcid.org', uids: [{ id: 'pubcid-1', atype: 1 }] }
+      ];
+      const request = spec.buildRequests(bidReqUserIds, { ...bidderReq, ortb2: { user: { ext: { eids } } } });
       const bidCommons = JSON.parse(request.data)['commons'];
-      expect(bidCommons).to.be.an('object');
-      expect(bidCommons.uids).to.be.an('object');
-      expect(bidCommons.uids.tdid).to.equal('123456');
-      expect(bidCommons.uids.idl_env).to.equal('1111');
-      expect(bidCommons.uids.digitrustid.data.id).to.equal('DTID');
-      expect(bidCommons.uids.id5id.uid).to.equal('1111');
+      expect(bidCommons.uids).to.deep.equal(eids);
+    });
+    it('should send ortb 2.6 user.eids as uids', function () {
+      const eids = [{ source: '51d.es', uids: [{ id: '51d-1', atype: 1 }] }];
+      const request = spec.buildRequests(bidReqUserIds, { ...bidderReq, ortb2: { user: { eids } } });
+      const bidCommons = JSON.parse(request.data)['commons'];
+      expect(bidCommons.uids).to.deep.equal(eids);
+    });
+    it('should send eids from both user.ext.eids and user.eids, ext first', function () {
+      const extEids = [{ source: 'pubcid.org', uids: [{ id: 'pubcid-1', atype: 1 }] }];
+      const eids = [{ source: '51d.es', uids: [{ id: '51d-1', atype: 1 }] }];
+      const request = spec.buildRequests(bidReqUserIds, { ...bidderReq, ortb2: { user: { eids, ext: { eids: extEids } } } });
+      const bidCommons = JSON.parse(request.data)['commons'];
+      expect(bidCommons.uids).to.deep.equal([...extEids, ...eids]);
+    });
+    it('should not send uids when there are no eids', function () {
+      [undefined, { user: { ext: { eids: [] } } }, { user: { eids: [] } }].forEach(ortb2 => {
+        const request = spec.buildRequests(bidReqUserIds, { ...bidderReq, ortb2 });
+        const bidCommons = JSON.parse(request.data)['commons'];
+        expect(bidCommons).to.not.have.property('uids');
+      });
     });
     it('should send page sizes sizes correctly', function () {
       const request = spec.buildRequests(bidReqUserIds, bidderReq);
       const bidCommons = JSON.parse(request.data)['commons'];
       expect(bidCommons).to.be.an('object');
       expect(bidCommons.pageSize).to.be.an('array');
-      expect(bidCommons.pageSize[0]).to.equal(window.innerWidth);
-      expect(bidCommons.pageSize[1]).to.equal(window.innerHeight);
+      expect(bidCommons.pageSize[0]).to.equal(getWinDimensions().innerWidth);
+      expect(bidCommons.pageSize[1]).to.equal(getWinDimensions().innerHeight);
     });
     it('should send banner coordinates', function() {
       const request = spec.buildRequests(bidReq, bidderReq);
@@ -518,19 +532,19 @@ describe('Undertone Adapter', () => {
       const request = spec.buildRequests(bidReq, bidderReq);
       const bid1 = JSON.parse(request.data)['x-ut-hb-params'][0];
       expect(bid1.coordinates).to.be.an('array');
-      expect(bid1.coordinates[0]).to.equal(200);
-      expect(bid1.coordinates[1]).to.equal(200);
+      expect(bid1.coordinates[0]).to.equal(100);
+      expect(bid1.coordinates[1]).to.equal(100);
     });
   });
 
   describe('interpretResponse', () => {
     it('should build bid array', () => {
-      let result = spec.interpretResponse({body: bidResponse});
+      const result = spec.interpretResponse({ body: bidResponse });
       expect(result.length).to.equal(1);
     });
 
     it('should have all relevant fields', () => {
-      const result = spec.interpretResponse({body: bidResponse});
+      const result = spec.interpretResponse({ body: bidResponse });
       const bid = result[0];
 
       expect(bid.requestId).to.equal('263be71e91dd9d');
@@ -545,8 +559,8 @@ describe('Undertone Adapter', () => {
     });
 
     it('should return empty array when response is incorrect', () => {
-      expect(spec.interpretResponse({body: {}}).length).to.equal(0);
-      expect(spec.interpretResponse({body: []}).length).to.equal(0);
+      expect(spec.interpretResponse({ body: {} }).length).to.equal(0);
+      expect(spec.interpretResponse({ body: [] }).length).to.equal(0);
     });
 
     it('should only use valid bid responses', () => {
@@ -554,7 +568,7 @@ describe('Undertone Adapter', () => {
     });
 
     it('should detect video response', () => {
-      const videoResult = spec.interpretResponse({body: bidVideoResponse});
+      const videoResult = spec.interpretResponse({ body: bidVideoResponse });
       const vbid = videoResult[0];
 
       expect(vbid.mediaType).to.equal('video');
@@ -562,7 +576,7 @@ describe('Undertone Adapter', () => {
   });
 
   describe('getUserSyncs', () => {
-    let testParams = [
+    const testParams = [
       {
         name: 'with iframe and no gdpr or ccpa data',
         arguments: [{ iframeEnabled: true, pixelEnabled: true }, {}, null],
@@ -573,7 +587,7 @@ describe('Undertone Adapter', () => {
       },
       {
         name: 'with iframe and gdpr on',
-        arguments: [{ iframeEnabled: true, pixelEnabled: true }, {}, {gdprApplies: true, consentString: '234234'}],
+        arguments: [{ iframeEnabled: true, pixelEnabled: true }, {}, { gdprApplies: true, consentString: '234234' }],
         expect: {
           type: 'iframe',
           pixels: ['https://cdn.undertone.com/js/usersync.html?gdpr=1&gdprstr=234234']
@@ -589,7 +603,7 @@ describe('Undertone Adapter', () => {
       },
       {
         name: 'with iframe and no gdpr off or ccpa',
-        arguments: [{ iframeEnabled: true, pixelEnabled: true }, {}, {gdprApplies: false}],
+        arguments: [{ iframeEnabled: true, pixelEnabled: true }, {}, { gdprApplies: false }],
         expect: {
           type: 'iframe',
           pixels: ['https://cdn.undertone.com/js/usersync.html?gdpr=0&gdprstr=']
@@ -597,7 +611,7 @@ describe('Undertone Adapter', () => {
       },
       {
         name: 'with iframe and gdpr and ccpa',
-        arguments: [{ iframeEnabled: true, pixelEnabled: true }, {}, {gdprApplies: true, consentString: '234234'}, 'YN12'],
+        arguments: [{ iframeEnabled: true, pixelEnabled: true }, {}, { gdprApplies: true, consentString: '234234' }, 'YN12'],
         expect: {
           type: 'iframe',
           pixels: ['https://cdn.undertone.com/js/usersync.html?gdpr=1&gdprstr=234234&ccpa=YN12']
@@ -614,7 +628,7 @@ describe('Undertone Adapter', () => {
       },
       {
         name: 'with pixels and gdpr on',
-        arguments: [{ pixelEnabled: true }, {}, {gdprApplies: true, consentString: '234234'}],
+        arguments: [{ pixelEnabled: true }, {}, { gdprApplies: true, consentString: '234234' }],
         expect: {
           type: 'image',
           pixels: ['https://usr.undertone.com/userPixel/syncOne?id=1&of=2&gdpr=1&gdprstr=234234',
@@ -632,7 +646,7 @@ describe('Undertone Adapter', () => {
       },
       {
         name: 'with pixels and gdpr off',
-        arguments: [{ pixelEnabled: true }, {}, {gdprApplies: false}],
+        arguments: [{ pixelEnabled: true }, {}, { gdprApplies: false }],
         expect: {
           type: 'image',
           pixels: ['https://usr.undertone.com/userPixel/syncOne?id=1&of=2&gdpr=0&gdprstr=',
@@ -641,7 +655,7 @@ describe('Undertone Adapter', () => {
       },
       {
         name: 'with pixels and gdpr and ccpa on',
-        arguments: [{ pixelEnabled: true }, {}, {gdprApplies: true, consentString: '234234'}, 'YN12'],
+        arguments: [{ pixelEnabled: true }, {}, { gdprApplies: true, consentString: '234234' }, 'YN12'],
         expect: {
           type: 'image',
           pixels: ['https://usr.undertone.com/userPixel/syncOne?id=1&of=2&gdpr=1&gdprstr=234234&ccpa=YN12',
@@ -651,7 +665,7 @@ describe('Undertone Adapter', () => {
     ];
 
     for (let i = 0; i < testParams.length; i++) {
-      let currParams = testParams[i];
+      const currParams = testParams[i];
       it(currParams.name, function () {
         const result = spec.getUserSyncs.apply(this, currParams.arguments);
         expect(result).to.have.lengthOf(currParams.expect.pixels.length);

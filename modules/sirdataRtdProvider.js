@@ -8,17 +8,18 @@
  * @requires module:modules/realTimeData
  */
 import adapterManager from '../src/adapterManager.js';
-import { ajax } from '../src/ajax.js';
+import { ajax, sendBeacon } from '../src/ajax.js';
 import {
   deepAccess, checkCookieSupport, deepSetValue, hasDeviceAccess, inIframe, isEmpty,
   logError, logInfo, mergeDeep
 } from '../src/utils.js';
-import { findIndex } from '../src/polyfill.js';
 import { getGlobal } from '../src/prebidGlobal.js';
 import { getRefererInfo } from '../src/refererDetection.js';
+import { activityParams } from '../src/activities/activityParams.js';
 import { getStorageManager } from '../src/storageManager.js';
 import { MODULE_TYPE_RTD } from '../src/activities/modules.js';
 import { submodule } from '../src/hook.js';
+import { setSlotTargeting } from '../src/utils/gptTargeting.js';
 
 /** @type {string} */
 const MODULE_NAME = 'realTimeData';
@@ -27,7 +28,7 @@ const ORTB2_NAME = 'sirdata.com';
 const LOG_PREFIX = 'Sirdata RTD: ';
 const EUIDS_STORAGE_NAME = 'SDDAN';
 // Get the cookie domain from the referer info or fallback to window location hostname
-const cookieDomain = getRefererInfo().domain || window.location.hostname;
+const getCookieDomain = () => getRefererInfo(activityParams(MODULE_TYPE_RTD, SUBMODULE_NAME)).domain || window.location.hostname;
 
 /** @type {number} */
 const GVLID = 53;
@@ -73,13 +74,12 @@ const eidsProvidersMap = {
   'sharedid': 'pubcid.org',
   'publishercommonid': 'pubcid.org',
   'pubcid.org': 'pubcid.org',
-}
+};
 
 // params
 let params = {
   partnerId: 1,
   key: 1,
-  actualUrl: getRefererInfo().stack.pop() || getRefererInfo().page,
   cookieAccessGranted: false,
   setGptKeyValues: true,
   contextualMinRelevancyScore: 30,
@@ -89,6 +89,13 @@ let params = {
   sirdataDomain: 'cookieless-data.com',
   bidders: []
 };
+
+function getActualUrl() {
+  // an explicit actualUrl, including '', overrides the page URL ('' sends no URL and no page content)
+  if (params.actualUrl != null) return params.actualUrl;
+  const refererInfo = getRefererInfo(activityParams(MODULE_TYPE_RTD, SUBMODULE_NAME));
+  return refererInfo.stack[refererInfo.stack.length - 1] || refererInfo.page;
+}
 
 /**
  * Sets a cookie on the top-level domain
@@ -100,7 +107,7 @@ let params = {
  */
 export function setCookieOnTopDomain(key, value, hostname, deleteCookie) {
   const subDomains = hostname.split('.');
-  let expTime = new Date();
+  const expTime = new Date();
   expTime.setTime(expTime.getTime() + (deleteCookie ? -1 : 365 * 24 * 60 * 60 * 1000)); // Set expiration time
   for (let i = 0; i < subDomains.length; ++i) {
     // Try to write the cookie on this subdomain (we want it to be stored only on the TLD+1)
@@ -122,11 +129,11 @@ export function setCookieOnTopDomain(key, value, hostname, deleteCookie) {
  */
 export function getUidFromStorage() {
   let cUid = STORAGE.getCookie(EUIDS_STORAGE_NAME, null);
-  let lsUid = STORAGE.getDataFromLocalStorage(EUIDS_STORAGE_NAME, null);
+  const lsUid = STORAGE.getDataFromLocalStorage(EUIDS_STORAGE_NAME, null);
   if (cUid && (!lsUid || cUid !== lsUid)) {
     STORAGE.setDataInLocalStorage(EUIDS_STORAGE_NAME, cUid, null);
   } else if (lsUid && !cUid) {
-    setCookieOnTopDomain(EUIDS_STORAGE_NAME, lsUid, cookieDomain, false);
+    setCookieOnTopDomain(EUIDS_STORAGE_NAME, lsUid, getCookieDomain(), false);
     cUid = lsUid;
   }
   return cUid ? [{ source: 'sddan.com', uids: [{ id: cUid, atype: 1 }] }] : null;
@@ -140,7 +147,7 @@ export function getUidFromStorage() {
 export function setUidInStorage(sddanId) {
   if (!sddanId) return false;
   sddanId = encodeURI(sddanId.toString());
-  setCookieOnTopDomain(EUIDS_STORAGE_NAME, sddanId, cookieDomain, false);
+  setCookieOnTopDomain(EUIDS_STORAGE_NAME, sddanId, getCookieDomain(), false);
   STORAGE.setDataInLocalStorage(EUIDS_STORAGE_NAME, sddanId, null);
   return true;
 }
@@ -160,7 +167,7 @@ export function mergeEuidsArrays(euids1, euids2) {
   const processArray = (array) => {
     array.forEach(item => {
       if (item.uids) {
-        const foundIndex = findIndex(mergedArray, function (x) {
+        const foundIndex = mergedArray.findIndex(function (x) {
           return x.source === item.source;
         });
         if (foundIndex !== -1) {
@@ -217,12 +224,7 @@ export function postContentForSemanticAnalysis(postContentToken, actualUrl) {
     if (payload && payload.length > 300 && payload.length < 300000) {
       const url = `https://contextual.sirdata.io/api/v1/push/contextual?post_content_token=${postContentToken}&url=${encodeURIComponent(actualUrl)}`;
 
-      // Use the Beacon API if supported to send the payload
-      if ('sendBeacon' in navigator) {
-        // TODO FIX RULES VIOLATION
-        // eslint-disable-next-line prebid/no-member
-        navigator.sendBeacon(url, payload);
-      } else {
+      if (!sendBeacon(url, payload)) {
         // Fallback to using AJAX if Beacon API is not supported
         ajax(url, {}, payload, {
           contentType: 'text/plain',
@@ -411,7 +413,8 @@ export function getSegmentsAndCategories(reqBidsConfigObj, onDone, moduleConfig,
     }
   }
 
-  const url = `https://${sirdataSubDomain}.${params.sirdataDomain}/api/v1/public/p/${params.partnerId.toString()}/d/${params.key.toString()}/s?callback=&allowed_post_content=${!params.avoidPostContent}${privacySignals}${params.actualUrl ? `&url=${encodeURIComponent(params.actualUrl)}` : ''}`;
+  const actualUrl = getActualUrl();
+  const url = `https://${sirdataSubDomain}.${params.sirdataDomain}/api/v1/public/p/${params.partnerId.toString()}/d/${params.key.toString()}/s?callback=&allowed_post_content=${!params.avoidPostContent}${privacySignals}${actualUrl ? `&url=${encodeURIComponent(actualUrl)}` : ''}`;
   const method = isEmpty(euids) ? 'GET' : 'POST';
   const payload = isEmpty(euids) ? null : JSON.stringify({ external_ids: euids });
 
@@ -495,7 +498,7 @@ export function pushToOrtb2(ortb2Fragments, bidder, data, segtaxid, cattaxid) {
  */
 export function setOrtb2Sda(ortb2Fragments, bidder, type, segments, segtaxValue) {
   try {
-    let ortb2Data = [{ name: ORTB2_NAME, segment: segments.map(segmentId => ({ id: segmentId })) }];
+    const ortb2Data = [{ name: ORTB2_NAME, segment: segments.map(segmentId => ({ id: segmentId })) }];
     if (segtaxValue) ortb2Data[0].ext = { segtax: segtaxValue };
     let ortb2Conf = (type === 'site') ? { site: { content: { data: ortb2Data } } } : { user: { data: ortb2Data } };
     if (bidder) ortb2Conf = { [bidder]: ortb2Conf };
@@ -553,16 +556,16 @@ export function loadCustomFunction(todo, adUnit, list, data, bid) {
  * @returns {Object} - The segments and categories data
  */
 export function getSegAndCatsArray(data, minScore, pid) {
-  let sirdataData = { segments: [], categories: [], categories_score: {} };
+  const sirdataData = { segments: [], categories: [], categories_score: {} };
   minScore = typeof minScore === 'number' ? minScore : 30;
   const { cattaxid, segtaxid, segments } = data;
   const contextualCategories = data.contextual_categories || {};
   // parses contextual categories
   try {
     if (contextualCategories) {
-      for (let catId in contextualCategories) {
+      for (const catId in contextualCategories) {
         if (contextualCategories.hasOwnProperty(catId) && contextualCategories[catId]) {
-          let value = contextualCategories[catId];
+          const value = contextualCategories[catId];
           if (value >= minScore && !sirdataData.categories.includes(catId)) {
             if (pid === '27440' && cattaxid) { // Equativ only
               sirdataData.categories.push(`${pid}cc${catId}`);
@@ -580,9 +583,9 @@ export function getSegAndCatsArray(data, minScore, pid) {
   // parses user-centric segments (empty if no right to access device/process PII)
   try {
     if (segments) {
-      for (let segId in segments) {
+      for (const segId in segments) {
         if (segments.hasOwnProperty(segId) && segments[segId]) {
-          let id = segments[segId].toString();
+          const id = segments[segId].toString();
           if (pid === '27440' && segtaxid) { // Equativ only
             sirdataData.segments.push(`${pid}us${id}`);
           } else {
@@ -618,16 +621,16 @@ export function applySdaGetSpecificData(data, sirdataData, biddersParamsExist, r
   // Only share Publisher SDA data if whitelisted
   if (!biddersParamsExist || bidderIndex) {
     // SDA Publisher
-    let sirdataDataForSDA = getSegAndCatsArray(data, params.contextualMinRelevancyScore, params.partnerId.toString());
+    const sirdataDataForSDA = getSegAndCatsArray(data, params.contextualMinRelevancyScore, params.partnerId.toString());
     pushToOrtb2(reqBids.ortb2Fragments?.bidder, bid.bidder, sirdataDataForSDA, data.segtaxid, data.cattaxid);
   }
 
   // Always share SDA for curation
   if (!isEmpty(data.shared_taxonomy)) {
-    let curationId = (bidderIndex && params.bidders[bidderIndex]?.curationId) || biddersId[aliasActualBidder];
+    const curationId = (bidderIndex && params.bidders[bidderIndex]?.curationId) || biddersId[aliasActualBidder];
     if (curationId && data.shared_taxonomy[curationId]) {
       // Seller defined audience & bidder specific data
-      let curationData = getSegAndCatsArray(data.shared_taxonomy[curationId], params.contextualMinRelevancyScore, curationId.toString());
+      const curationData = getSegAndCatsArray(data.shared_taxonomy[curationId], params.contextualMinRelevancyScore, curationId.toString());
       if (!isEmpty(curationData)) {
         pushToOrtb2(reqBids.ortb2Fragments?.bidder, bid.bidder, curationData, data.shared_taxonomy[curationId].segtaxid, data.shared_taxonomy[curationId].cattaxid);
         mergeDeep(sirdataData, curationData);
@@ -649,13 +652,13 @@ export function applySdaGetSpecificData(data, sirdataData, biddersParamsExist, r
 export function addSegmentData(reqBids, data, adUnits, onDone) {
   logInfo(LOG_PREFIX, 'Dispatch Segments And Categories');
   const minScore = params.contextualMinRelevancyScore || 30;
-  let sirdataData = getSegAndCatsArray(data, minScore, '');
+  const sirdataData = getSegAndCatsArray(data, minScore, '');
 
   const biddersParamsExist = params.bidders.length > 0;
 
   // Global ortb2 SDA
   if (!isEmpty(data.global_taxonomy)) {
-    for (let i in data.global_taxonomy) {
+    for (const i in data.global_taxonomy) {
       let globalData;
       if (!isEmpty(data.global_taxonomy[i])) {
         globalData = getSegAndCatsArray(data.global_taxonomy[i], params.contextualMinRelevancyScore, '');
@@ -679,8 +682,8 @@ export function addSegmentData(reqBids, data, adUnits, onDone) {
 
       window.googletag.cmd.push(() => {
         window.googletag.pubads().getSlots().forEach(slot => {
-          if (typeof slot.setTargeting !== 'undefined' && sirdataMergedList.length > 0) {
-            slot.setTargeting('sd_rtd', sirdataMergedList);
+          if (sirdataMergedList.length > 0) {
+            setSlotTargeting(slot, 'sd_rtd', sirdataMergedList);
           }
         });
       });
@@ -691,11 +694,11 @@ export function addSegmentData(reqBids, data, adUnits, onDone) {
 
   adUnits.forEach(adUnit => {
     return adUnit.bids?.forEach(bid => {
-      const bidderIndex = findIndex(params.bidders, function (i) { return i.bidder === bid.bidder; });
+      const bidderIndex = params.bidders.findIndex(function (i) { return i.bidder === bid.bidder; });
       try {
         const aliasActualBidder = bidderAliasRegistry[bid.bidder] || bid.bidder;
         if (aliasActualBidder === 'appnexus') {
-          let xandrData = applySdaGetSpecificData(data, sirdataData, biddersParamsExist, reqBids, bid, bidderIndex, adUnit, aliasActualBidder);
+          const xandrData = applySdaGetSpecificData(data, sirdataData, biddersParamsExist, reqBids, bid, bidderIndex, adUnit, aliasActualBidder);
           // Surprisingly, to date Xandr doesn't support SDA, we need to set specific 'keywords' entries
           if (xandrData.segments.length > 0) {
             setOrtb2(reqBids.ortb2Fragments?.bidder, bid.bidder, 'user.keywords', `sd_rtd=${xandrData.segments.join(',sd_rtd=')}`);
@@ -720,8 +723,9 @@ export function addSegmentData(reqBids, data, adUnits, onDone) {
     if (!isEmpty(data.sddan_id) && params.cookieAccessGranted) { // Device access allowed by publisher and cookies are supported
       setUidInStorage(data.sddan_id); // Save Sirdata user ID
     }
-    if (!params.avoidPostContent && params.actualUrl && !inIframe() && !isEmpty(data.post_content_token)) {
-      onDocumentReady(() => postContentForSemanticAnalysis(data.post_content_token, params.actualUrl));
+    const actualUrl = getActualUrl();
+    if (!params.avoidPostContent && actualUrl && !inIframe() && !isEmpty(data.post_content_token)) {
+      onDocumentReady(() => postContentForSemanticAnalysis(data.post_content_token, actualUrl));
     }
   }
   return adUnits;

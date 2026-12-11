@@ -1,9 +1,11 @@
 import * as utils from '../src/utils.js';
-import { config } from '../src/config.js';
 import { registerBidder } from '../src/adapters/bidderFactory.js';
+import adapterManager from '../src/adapterManager.js';
 import { BANNER, VIDEO } from '../src/mediaTypes.js';
 import { isNumber } from '../src/utils.js';
-import { getConnectionType } from '../libraries/connectionInfo/connectionUtils.js'
+import { getConnectionType } from '../libraries/connectionInfo/connectionUtils.js';
+import { getDNT } from '../libraries/dnt/index.js';
+import { withDomainFailover } from '../libraries/ttdUtils/ajaxFailover.js';
 
 /**
  * @typedef {import('../src/adapters/bidderFactory.js').BidRequest} BidRequest
@@ -12,14 +14,17 @@ import { getConnectionType } from '../libraries/connectionInfo/connectionUtils.j
  * @typedef {import('../src/adapters/bidderFactory.js').ServerRequest} ServerRequest
  * @typedef {import('../src/adapters/bidderFactory.js').SyncOptions} SyncOptions
  * @typedef {import('../src/adapters/bidderFactory.js').UserSync} UserSync
+ * @typedef {import('./ttdBidAdapter.d.ts').TtdBidderParams} TtdBidderParams
+ * @typedef {BidRequest & { params: TtdBidderParams }} TtdBidRequest
  */
 
-const BIDADAPTERVERSION = 'TTD-PREBID-2024.07.26';
+const BIDADAPTERVERSION = 'TTD-PREBID-2025.07.15';
 const BIDDER_CODE = 'ttd';
 const BIDDER_CODE_LONG = 'thetradedesk';
 const BIDDER_ENDPOINT = 'https://direct.adsrvr.org/bid/bidder/';
-const BIDDER_ENDPOINT_HTTP2 = 'https://d2.adsrvr.org/bid/bidder/';
 const USER_SYNC_ENDPOINT = 'https://match.adsrvr.org';
+const DEFAULT_FAILOVER_DOMAIN = 'bid-openpath.ttdcdn.org';
+const TTL = 360;
 
 const MEDIA_TYPE = {
   BANNER: 1,
@@ -31,14 +36,14 @@ function getExt(firstPartyData) {
     ver: BIDADAPTERVERSION,
     pbjs: '$prebid.version$',
     keywords: firstPartyData.site?.keywords ? firstPartyData.site.keywords.split(',').map(k => k.trim()) : []
-  }
+  };
   return {
     ttdprebid: ext
   };
 }
 
 function getRegs(bidderRequest) {
-  let regs = {};
+  const regs = {};
 
   if (bidderRequest.gdprConsent && typeof bidderRequest.gdprConsent.gdprApplies === 'boolean') {
     utils.deepSetValue(regs, 'ext.gdpr', bidderRequest.gdprConsent.gdprApplies ? 1 : 0);
@@ -46,7 +51,7 @@ function getRegs(bidderRequest) {
   if (bidderRequest.uspConsent) {
     utils.deepSetValue(regs, 'ext.us_privacy', bidderRequest.uspConsent);
   }
-  if (config.getConfig('coppa') === true) {
+  if (bidderRequest.ortb2?.regs?.coppa === 1) {
     regs.coppa = 1;
   }
   if (bidderRequest.ortb2?.regs) {
@@ -66,7 +71,7 @@ function getBidFloor(bid) {
     return null;
   }
 
-  let floor = bid.getFloor({
+  const floor = bid.getFloor({
     currency: 'USD',
     mediaType: '*',
     size: '*'
@@ -78,45 +83,42 @@ function getBidFloor(bid) {
 }
 
 function getSource(validBidRequests, bidderRequest) {
-  let source = {
+  const source = {
     tid: bidderRequest?.ortb2?.source?.tid,
   };
-  if (validBidRequests[0].schain) {
-    utils.deepSetValue(source, 'ext.schain', validBidRequests[0].schain);
+  const schain = validBidRequests[0]?.ortb2?.source?.ext?.schain;
+  if (schain) {
+    utils.deepSetValue(source, 'ext.schain', schain);
   }
   return source;
 }
 
 function getDevice(firstPartyData) {
   const language = navigator.language || navigator.browserLanguage || navigator.userLanguage || navigator.systemLanguage;
-  let device = {
+  const device = {
     ua: navigator.userAgent,
-    dnt: utils.getDNT() ? 1 : 0,
+    dnt: getDNT() ? 1 : 0,
     language: language,
     connectiontype: getConnectionType()
   };
 
-  utils.mergeDeep(device, firstPartyData.device)
+  utils.mergeDeep(device, firstPartyData.device);
 
   return device;
 };
 
 function getUser(bidderRequest, firstPartyData) {
-  let user = {};
+  const user = {};
   if (bidderRequest.gdprConsent) {
     utils.deepSetValue(user, 'ext.consent', bidderRequest.gdprConsent.consentString);
   }
 
-  if (utils.isStr(utils.deepAccess(bidderRequest, 'bids.0.userId.tdid'))) {
-    user.buyeruid = bidderRequest.bids[0].userId.tdid;
-  }
-
-  var eids = utils.deepAccess(bidderRequest, 'bids.0.userIdAsEids')
+  var eids = utils.deepAccess(bidderRequest, 'bids.0.userIdAsEids');
   if (eids && eids.length) {
     utils.deepSetValue(user, 'ext.eids', eids);
   }
 
-  utils.mergeDeep(user, firstPartyData.user)
+  utils.mergeDeep(user, firstPartyData.user);
 
   return user;
 }
@@ -140,11 +142,13 @@ function getSite(bidderRequest, firstPartyData) {
 }
 
 function getImpression(bidRequest) {
-  let impression = {
+  const impression = {
     id: bidRequest.bidId
   };
 
   const gpid = utils.deepAccess(bidRequest, 'ortb2Imp.ext.gpid');
+  const exp = TTL;
+  impression.exp = exp;
   const tagid = gpid || bidRequest.params.placementId;
   if (tagid) {
     impression.tagid = tagid;
@@ -153,7 +157,7 @@ function getImpression(bidRequest) {
   const mediaTypesVideo = utils.deepAccess(bidRequest, 'mediaTypes.video');
   const mediaTypesBanner = utils.deepAccess(bidRequest, 'mediaTypes.banner');
 
-  let mediaTypes = {};
+  const mediaTypes = {};
   if (mediaTypesBanner) {
     mediaTypes[BANNER] = banner(bidRequest);
   }
@@ -163,16 +167,17 @@ function getImpression(bidRequest) {
 
   Object.assign(impression, mediaTypes);
 
-  let bidfloor = getBidFloor(bidRequest);
+  const bidfloor = getBidFloor(bidRequest);
   if (bidfloor) {
     impression.bidfloor = parseFloat(bidfloor);
     impression.bidfloorcur = 'USD';
   }
 
   const secure = utils.deepAccess(bidRequest, 'ortb2Imp.secure');
-  impression.secure = isNumber(secure) ? secure : 1
+  impression.secure = isNumber(secure) ? secure : 1;
 
-  utils.mergeDeep(impression, bidRequest.ortb2Imp)
+  const { video: _, ...ortb2ImpWithoutVideo } = bidRequest.ortb2Imp; // if enabled, video is already assigned above
+  utils.mergeDeep(impression, ortb2ImpWithoutVideo);
 
   return impression;
 }
@@ -185,7 +190,7 @@ function getSizes(sizes) {
       return {
         width: parseInt(size[0]),
         height: parseInt(size[1]),
-      }
+      };
     });
 
   return sizeStructs;
@@ -196,11 +201,11 @@ function banner(bid) {
     return {
       w: x.width,
       h: x.height,
-    }
+    };
   });
   const pos = parseInt(utils.deepAccess(bid, 'mediaTypes.banner.pos'));
   const expdir = utils.deepAccess(bid, 'params.banner.expdir');
-  let optionalParams = {};
+  const optionalParams = {};
   if (pos) {
     optionalParams.pos = pos;
   }
@@ -226,99 +231,116 @@ function banner(bid) {
 
 function video(bid) {
   if (FEATURES.VIDEO) {
-    let minduration = utils.deepAccess(bid, 'mediaTypes.video.minduration');
-    const maxduration = utils.deepAccess(bid, 'mediaTypes.video.maxduration');
-    const playerSize = utils.deepAccess(bid, 'mediaTypes.video.playerSize');
-    const api = utils.deepAccess(bid, 'mediaTypes.video.api');
-    const mimes = utils.deepAccess(bid, 'mediaTypes.video.mimes');
-    const placement = utils.deepAccess(bid, 'mediaTypes.video.placement');
-    const plcmt = utils.deepAccess(bid, 'mediaTypes.video.plcmt');
-    const protocols = utils.deepAccess(bid, 'mediaTypes.video.protocols');
-    const playbackmethod = utils.deepAccess(bid, 'mediaTypes.video.playbackmethod');
-    const pos = utils.deepAccess(bid, 'mediaTypes.video.pos');
-    const startdelay = utils.deepAccess(bid, 'mediaTypes.video.startdelay');
-    const skip = utils.deepAccess(bid, 'mediaTypes.video.skip');
-    const skipmin = utils.deepAccess(bid, 'mediaTypes.video.skipmin');
-    const skipafter = utils.deepAccess(bid, 'mediaTypes.video.skipafter');
-    const minbitrate = utils.deepAccess(bid, 'mediaTypes.video.minbitrate');
-    const maxbitrate = utils.deepAccess(bid, 'mediaTypes.video.maxbitrate');
+    const v = bid?.mediaTypes?.video;
+    if (!v) return;
 
-    if (!minduration || !utils.isInteger(minduration)) {
-      minduration = 0;
-    }
-    let video = {
-      minduration: minduration,
-      maxduration: maxduration,
-      api: api,
-      mimes: mimes,
-      placement: placement,
-      protocols: protocols
+    const {
+      minduration = 0,
+      maxduration,
+      playerSize,
+      api,
+      mimes,
+      placement,
+      plcmt,
+      protocols,
+      playbackmethod,
+      pos,
+      startdelay,
+      skip,
+      skipmin,
+      skipafter,
+      minbitrate,
+      maxbitrate
+    } = v;
+
+    const video = {
+      minduration,
+      ...(maxduration !== undefined && { maxduration }),
+      ...(api?.length > 0 && { api }),
+      ...(mimes && { mimes }),
+      ...(placement !== undefined && { placement }),
+      ...(plcmt !== undefined && { plcmt }),
+      ...(protocols && { protocols }),
+      ...(playbackmethod !== undefined && { playbackmethod }),
+      ...(pos !== undefined && { pos }),
+      ...(startdelay !== undefined && { startdelay }),
+      ...(skip !== undefined && { skip }),
+      ...(skipmin !== undefined && { skipmin }),
+      ...(skipafter !== undefined && { skipafter }),
+      ...(minbitrate !== undefined && { minbitrate }),
+      ...(maxbitrate !== undefined && { maxbitrate })
     };
 
-    if (typeof playerSize !== 'undefined') {
-      if (utils.isArray(playerSize[0])) {
-        video.w = parseInt(playerSize[0][0]);
-        video.h = parseInt(playerSize[0][1]);
-      } else if (utils.isNumber(playerSize[0])) {
-        video.w = parseInt(playerSize[0]);
-        video.h = parseInt(playerSize[1]);
-      }
+    if (playerSize) {
+      const [w, h] = Array.isArray(playerSize[0]) ? playerSize[0] : playerSize;
+      video.w = Number(w);
+      video.h = Number(h);
     }
 
-    if (playbackmethod) {
-      video.playbackmethod = playbackmethod;
-    }
-    if (plcmt) {
-      video.plcmt = plcmt;
-    }
-    if (pos) {
-      video.pos = pos;
-    }
-    if (startdelay && utils.isInteger(startdelay)) {
-      video.startdelay = startdelay;
-    }
-    if (skip && (skip === 0 || skip === 1)) {
-      video.skip = skip;
-    }
-    if (skipmin && utils.isInteger(skipmin)) {
-      video.skipmin = skipmin;
-    }
-    if (skipafter && utils.isInteger(skipafter)) {
-      video.skipafter = skipafter;
-    }
-    if (minbitrate && utils.isInteger(minbitrate)) {
-      video.minbitrate = minbitrate;
-    }
-    if (maxbitrate && utils.isInteger(maxbitrate)) {
-      video.maxbitrate = maxbitrate;
-    }
-
-    const battr = utils.deepAccess(bid, 'ortb2Imp.video.battr');
-    if (battr) {
-      video.battr = battr;
-    }
+    const battr = bid?.ortb2Imp?.video?.battr;
+    if (battr) video.battr = battr;
 
     return video;
   }
 }
 
 function selectEndpoint(params) {
-  if (params.useHttp2) {
-    return BIDDER_ENDPOINT_HTTP2;
+  if (params.customBidderEndpoint) {
+    return params.customBidderEndpoint;
   }
+
   return BIDDER_ENDPOINT;
+}
+
+/**
+ * Wraps the ajax function handed to the adapter by Prebid so that a request which fails quickly with a network
+ * error (e.g. a DNS resolution failure) is retried once on the failover domain, and later requests are sent
+ * straight there. See libraries/ttdUtils/ajaxFailover.js.
+ *
+ * @param {Function} ajax - the ajax function provided by Prebid
+ * @param {*} bidderRequest - The current bidder request object
+ * @returns {Function} - an ajax function with failover behavior
+ */
+export function withFailover(ajax, bidderRequest) {
+  const params = bidderRequest?.bids?.[0]?.params || {};
+  return withDomainFailover(ajax, {
+    enabled: params.failoverEnabled,
+    defaultDomain: DEFAULT_FAILOVER_DOMAIN,
+    userConfiguredDomain: params.failoverDomain,
+    userConfiguredMaxFailureMs: params.failoverMaxFailureMs,
+    logPrefix: BIDDER_CODE
+  });
+}
+
+function enableFailover(bidderCodes) {
+  bidderCodes.forEach(code => {
+    const bidder = adapterManager.getBidAdapter(code);
+    if (!bidder || typeof bidder.callBids !== 'function') {
+      utils.logWarn(`${BIDDER_CODE}: unable to enable failover for ${code}`);
+      return;
+    }
+    const callBids = bidder.callBids;
+    try {
+      bidder.callBids = function (bidderRequest, addBidResponse, done, ajax, ...rest) {
+        return callBids.call(this, bidderRequest, addBidResponse, done, withFailover(ajax, bidderRequest), ...rest);
+      };
+    } catch (e) {
+      utils.logWarn(`${BIDDER_CODE}: unable to enable failover for ${code}`, e);
+    }
+  });
 }
 
 export const spec = {
   code: BIDDER_CODE,
   gvlid: 21,
+  alwaysHasCapacity: true,
   aliases: [BIDDER_CODE_LONG],
   supportedMediaTypes: [BANNER, VIDEO],
 
   /**
    * Determines whether or not the given bid request is valid.
    *
-   * @param {BidRequest} bid The bid params to validate.
+   * @param {TtdBidRequest} bid The bid params to validate.
    * @return boolean True if this is a valid bid, and false otherwise.
    */
   isBidRequestValid: function (bid) {
@@ -341,8 +363,8 @@ export const spec = {
       utils.logWarn(BIDDER_CODE + ': Missing required parameter params.publisherId');
       return false;
     }
-    if (bid.params.publisherId.length > 32) {
-      utils.logWarn(BIDDER_CODE + ': params.publisherId must be 32 characters or less');
+    if (bid.params.publisherId.length > 64) {
+      utils.logWarn(BIDDER_CODE + ': params.publisherId must be 64 characters or less');
       return false;
     }
 
@@ -357,6 +379,12 @@ export const spec = {
       return false;
     }
 
+    if (bid.params.customBidderEndpoint &&
+        (!bid.params.customBidderEndpoint.startsWith('https://') || !bid.params.customBidderEndpoint.endsWith('/bid/bidder/'))) {
+      utils.logWarn(BIDDER_CODE + ': if params.customBidderEndpoint is provided, it must start with https:// and end with /bid/bidder/');
+      return false;
+    }
+
     const mediaTypesBanner = utils.deepAccess(bid, 'mediaTypes.banner');
     const mediaTypesVideo = utils.deepAccess(bid, 'mediaTypes.video');
 
@@ -368,10 +396,6 @@ export const spec = {
     if (FEATURES.VIDEO && mediaTypesVideo) {
       if (!mediaTypesVideo.maxduration || !utils.isInteger(mediaTypesVideo.maxduration)) {
         utils.logWarn(BIDDER_CODE + ': mediaTypes.video.maxduration must be set to the maximum video ad duration in seconds');
-        return false;
-      }
-      if (!mediaTypesVideo.api || mediaTypesVideo.api.length === 0) {
-        utils.logWarn(BIDDER_CODE + ': mediaTypes.video.api should be an array of supported api frameworks. See the Open RTB v2.5 spec for valid values');
         return false;
       }
       if (!mediaTypesVideo.mimes || mediaTypesVideo.mimes.length === 0) {
@@ -390,24 +414,26 @@ export const spec = {
   /**
    * Make a server request from the list of BidRequests.
    *
-   * @param {BidRequest[]} an array of validBidRequests
-   * @param {*} bidderRequest
-   * @return {ServerRequest} Info describing the request to the server.
+   * @param {BidRequest[]} validBidRequests - An array of valid bid requests
+   * @param {*} bidderRequest - The current bidder request object
+   * @returns {ServerRequest} - Info describing the request to the server
    */
   buildRequests: function (validBidRequests, bidderRequest) {
     const firstPartyData = bidderRequest.ortb2 || {};
-    let topLevel = {
+    const firstPartyImpData = bidderRequest.ortb2Imp || {};
+    const topLevel = {
       id: bidderRequest.bidderRequestId,
       imp: validBidRequests.map(bidRequest => getImpression(bidRequest)),
       site: getSite(bidderRequest, firstPartyData),
       device: getDevice(firstPartyData),
       user: getUser(bidderRequest, firstPartyData),
       at: 1,
+      tmax: Math.max(bidderRequest.timeout || 400, 400),
       cur: ['USD'],
       regs: getRegs(bidderRequest),
       source: getSource(validBidRequests, bidderRequest),
       ext: getExt(firstPartyData)
-    }
+    };
 
     if (firstPartyData && firstPartyData.bcat) {
       topLevel.bcat = firstPartyData.bcat;
@@ -418,21 +444,28 @@ export const spec = {
     }
 
     if (firstPartyData && firstPartyData.app) {
-      topLevel.app = firstPartyData.app
+      topLevel.app = firstPartyData.app;
     }
 
-    if (firstPartyData && firstPartyData.pmp) {
-      topLevel.pmp = firstPartyData.pmp
+    if ((firstPartyData && firstPartyData.pmp) || (firstPartyImpData && firstPartyImpData.pmp)) {
+      topLevel.imp.forEach(imp => {
+        imp.pmp = utils.mergeDeep(
+          {},
+          imp.pmp || {},
+          firstPartyData?.pmp || {},
+          firstPartyImpData?.pmp || {}
+        );
+      });
     }
 
-    let url = selectEndpoint(bidderRequest.bids[0].params) + bidderRequest.bids[0].params.supplySourceId;
+    const url = selectEndpoint(bidderRequest.bids[0].params) + bidderRequest.bids[0].params.supplySourceId;
 
-    let serverRequest = {
+    const serverRequest = {
       method: 'POST',
       url: url,
       data: topLevel,
       options: {
-        withCredentials: true
+        withCredentials: true,
       }
     };
 
@@ -457,32 +490,32 @@ export const spec = {
    * - vastXml
    * - dealId
    *
-   * @param {ttdResponseObj} bidResponse A successful response from ttd.
+   * @param {Object} response A successful response from ttd.
    * @param {ServerRequest} serverRequest The result of buildRequests() that lead to this response.
    * @return {Bid[]} An array of formatted bids.
    */
   interpretResponse: function (response, serverRequest) {
-    let seatBidsInResponse = utils.deepAccess(response, 'body.seatbid');
+    const seatBidsInResponse = utils.deepAccess(response, 'body.seatbid');
     const currency = utils.deepAccess(response, 'body.cur');
     if (!seatBidsInResponse || seatBidsInResponse.length === 0) {
       return [];
     }
-    let bidResponses = [];
-    let requestedImpressions = utils.deepAccess(serverRequest, 'data.imp');
+    const bidResponses = [];
+    const requestedImpressions = utils.deepAccess(serverRequest, 'data.imp');
 
     seatBidsInResponse.forEach(seatBid => {
       seatBid.bid.forEach(bid => {
-        let matchingRequestedImpression = requestedImpressions.find(imp => imp.id === bid.impid);
+        const matchingRequestedImpression = requestedImpressions.find(imp => imp.id === bid.impid);
 
         const cpm = bid.price || 0;
-        let bidResponse = {
+        const bidResponse = {
           requestId: bid.impid,
           cpm: cpm,
           creativeId: bid.crid,
           dealId: bid.dealid || null,
           currency: currency || 'USD',
           netRevenue: true,
-          ttl: bid.ttl || 360,
+          ttl: bid.ttl || TTL,
           meta: {},
         };
 
@@ -535,9 +568,9 @@ export const spec = {
   getUserSyncs: function(syncOptions, serverResponses, gdprConsent = {}, uspConsent = '') {
     const syncs = [];
 
-    let gdprParams = `&gdpr=${gdprConsent.gdprApplies ? 1 : 0}&gdpr_consent=${encodeURIComponent(gdprConsent.consentString)}`;
+    const gdprParams = `&gdpr=${gdprConsent.gdprApplies ? 1 : 0}&gdpr_consent=${encodeURIComponent(gdprConsent.consentString)}`;
 
-    let url = `${USER_SYNC_ENDPOINT}/track/usersync?us_privacy=${encodeURIComponent(uspConsent)}${gdprParams}`;
+    const url = `${USER_SYNC_ENDPOINT}/track/usersync?us_privacy=${encodeURIComponent(uspConsent)}${gdprParams}`;
 
     if (syncOptions.pixelEnabled) {
       syncs.push({
@@ -554,4 +587,5 @@ export const spec = {
   },
 };
 
-registerBidder(spec)
+registerBidder(spec);
+enableFailover([BIDDER_CODE, BIDDER_CODE_LONG]);

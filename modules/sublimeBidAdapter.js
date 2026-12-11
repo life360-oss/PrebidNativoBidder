@@ -1,6 +1,6 @@
 import { logInfo, generateUUID, formatQS, triggerPixel, deepAccess } from '../src/utils.js';
 import { registerBidder } from '../src/adapters/bidderFactory.js';
-import { config } from '../src/config.js';
+import { getCurrencyFromBidderRequest } from '../libraries/ortb2Utils/currency.js';
 
 /**
  * @typedef {import('../src/adapters/bidderFactory.js').BidRequest} BidRequest
@@ -57,7 +57,7 @@ export const state = {
   zoneId: '',
   transactionId: '',
   notifyId: '',
-  timeout: config.getConfig('bidderTimeout'),
+  timeout: undefined,
 };
 
 /**
@@ -152,8 +152,8 @@ function buildRequests(validBidRequests, bidderRequest) {
     pbav: SUBLIME_VERSION,
     // Current Prebid params
     prebidVersion: '$prebid.version$',
-    currencyCode: config.getConfig('currency.adServerCurrency') || DEFAULT_CURRENCY,
-    timeout: (typeof bidderRequest === 'object' && !!bidderRequest) ? bidderRequest.timeout : config.getConfig('bidderTimeout'),
+    currencyCode: getCurrencyFromBidderRequest(bidderRequest) || DEFAULT_CURRENCY,
+    timeout: bidderRequest?.timeout,
   };
 
   setState({ timeout: commonPayload.timeout });
@@ -210,7 +210,7 @@ function buildRequests(validBidRequests, bidderRequest) {
         contentType: 'text/plain',
         withCredentials: false
       },
-    }
+    };
   });
 }
 
@@ -283,7 +283,7 @@ function onBidWon(bid) {
 
 /**
  * Send debug when we timeout
- * @param {Array[{}]} timeoutData
+ * @param {Array<Object>} timeoutData
  */
 function onTimeout(timeoutData) {
   log('Timeout from adapter', timeoutData);

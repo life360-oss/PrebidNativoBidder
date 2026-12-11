@@ -2,7 +2,6 @@ import { expect } from 'chai';
 import { spec } from 'modules/lemmaDigitalBidAdapter.js';
 import * as utils from 'src/utils.js';
 import { config } from 'src/config.js';
-const constants = require('src/constants.js');
 
 describe('lemmaDigitalBidAdapter', function () {
   let bidRequests;
@@ -59,13 +58,13 @@ describe('lemmaDigitalBidAdapter', function () {
         [300, 250],
         [300, 600]
       ],
-      schain: schainConfig
+      ortb2: { source: { ext: { schain: schainConfig } } }
     }];
     videoBidRequests = [{
       code: 'video1',
       mediaTypes: {
         video: {
-          playerSize: [640, 480],
+          playerSize: [[640, 480]],
           context: 'instream'
         }
       },
@@ -84,7 +83,7 @@ describe('lemmaDigitalBidAdapter', function () {
           maxduration: 30
         }
       },
-      schain: schainConfig
+      ortb2: { source: { ext: { schain: schainConfig } } }
     }];
     bidResponses = {
       'body': {
@@ -132,65 +131,65 @@ describe('lemmaDigitalBidAdapter', function () {
   describe('implementation', function () {
     describe('Bid validations', function () {
       it('valid bid case', function () {
-        let validBid = {
-            bidder: 'lemmadigital',
-            params: {
-              pubId: 1001,
-              adunitId: 1
-            }
-          },
-          isValid = spec.isBidRequestValid(validBid);
+        const validBid = {
+          bidder: 'lemmadigital',
+          params: {
+            pubId: 1001,
+            adunitId: 1
+          }
+        };
+        const isValid = spec.isBidRequestValid(validBid);
         expect(isValid).to.equal(true);
       });
       it('invalid bid case', function () {
-        let isValid = spec.isBidRequestValid();
+        const isValid = spec.isBidRequestValid();
         expect(isValid).to.equal(false);
       });
       it('invalid bid case: pubId not passed', function () {
-        let validBid = {
-            bidder: 'lemmadigital',
-            params: {
-              adunitId: 1
-            }
-          },
-          isValid = spec.isBidRequestValid(validBid);
+        const validBid = {
+          bidder: 'lemmadigital',
+          params: {
+            adunitId: 1
+          }
+        };
+        const isValid = spec.isBidRequestValid(validBid);
         expect(isValid).to.equal(false);
       });
       it('invalid bid case: pubId is not number', function () {
-        let validBid = {
-            bidder: 'lemmadigital',
-            params: {
-              pubId: '301',
-              adunitId: 1
-            }
-          },
-          isValid = spec.isBidRequestValid(validBid);
+        const validBid = {
+          bidder: 'lemmadigital',
+          params: {
+            pubId: '301',
+            adunitId: 1
+          }
+        };
+        const isValid = spec.isBidRequestValid(validBid);
         expect(isValid).to.equal(false);
       });
       it('invalid bid case: adunitId is not passed', function () {
-        let validBid = {
-            bidder: 'lemmadigital',
-            params: {
-              pubId: 1001
-            }
-          },
-          isValid = spec.isBidRequestValid(validBid);
+        const validBid = {
+          bidder: 'lemmadigital',
+          params: {
+            pubId: 1001
+          }
+        };
+        const isValid = spec.isBidRequestValid(validBid);
         expect(isValid).to.equal(false);
       });
       it('invalid bid case: video bid request mimes is not passed', function () {
         let validBid = {
-            bidder: 'lemmadigital',
-            params: {
-              pubId: 1001,
-              adunitId: 1,
-              video: {
-                skippable: true,
-                minduration: 5,
-                maxduration: 30
-              }
+          bidder: 'lemmadigital',
+          params: {
+            pubId: 1001,
+            adunitId: 1,
+            video: {
+              skippable: true,
+              minduration: 5,
+              maxduration: 30
             }
-          },
-          isValid = spec.isBidRequestValid(validBid);
+          }
+        };
+        let isValid = spec.isBidRequestValid(validBid);
         expect(isValid).to.equal(false);
         validBid.params.video.mimes = [];
         isValid = spec.isBidRequestValid(validBid);
@@ -199,62 +198,90 @@ describe('lemmaDigitalBidAdapter', function () {
     });
     describe('Request formation', function () {
       it('bidRequest check empty', function () {
-        let bidRequests = [];
-        let request = spec.buildRequests(bidRequests);
+        const bidRequests = [];
+        const request = spec.buildRequests(bidRequests);
         expect(request).to.equal(undefined);
       });
       it('buildRequests function should not modify original bidRequests object', function () {
-        let originalBidRequests = utils.deepClone(bidRequests);
-        let request = spec.buildRequests(bidRequests);
+        const originalBidRequests = utils.deepClone(bidRequests);
+
+        spec.buildRequests(bidRequests);
+
         expect(bidRequests).to.deep.equal(originalBidRequests);
       });
       it('bidRequest imp array check empty', function () {
-        let request = spec.buildRequests(bidRequests);
-        let data = JSON.parse(request.data);
+        const request = spec.buildRequests(bidRequests);
+        const data = JSON.parse(request.data);
         data.imp = [];
         expect(data.imp.length).to.equal(0);
       });
       it('Endpoint checking', function () {
-        let request = spec.buildRequests(bidRequests);
-        expect(request.url).to.equal('https://bid.lemmadigital.com/lemma/servad?pid=1001&aid=1');
+        const request = spec.buildRequests(bidRequests);
+        expect(request.url).to.equal('https://pbidj.lemmamedia.com/lemma/servad?pid=1001&aid=1');
         expect(request.method).to.equal('POST');
       });
       it('Request params check', function () {
-        let request = spec.buildRequests(bidRequests);
-        let data = JSON.parse(request.data);
+        const request = spec.buildRequests(bidRequests);
+        const data = JSON.parse(request.data);
         expect(data.site.domain).to.be.a('string'); // domain should be set
         expect(data.site.publisher.id).to.equal(bidRequests[0].params.pubId.toString()); // publisher Id
         expect(data.imp[0].tagid).to.equal('1'); // tagid
         expect(data.imp[0].bidfloorcur).to.equal(bidRequests[0].params.currency);
         expect(data.imp[0].bidfloor).to.equal(bidRequests[0].params.bidFloor);
-        expect(data.source.ext.schain).to.deep.equal(bidRequests[0].schain);
+        expect(data.source.ext.schain).to.deep.equal(bidRequests[0].ortb2.source.ext.schain);
+      });
+
+      Object.entries({
+        'the page, not the frame URL,': [{
+          page: 'https://video-publisher.example/watch/123?ep=4',
+          frameLocation: 'https://frame.example/player/1?ep=4'
+        }, 'https://video-publisher.example/watch/123?ep=4', 'video-publisher.example'],
+        'the topmost location when there is no page': [{
+          page: null,
+          topmostLocation: 'https://video-publisher.example/watch/123',
+          frameLocation: 'https://frame.example/player/1?ep=4'
+        }, 'https://video-publisher.example/watch/123', 'video-publisher.example']
+      }).forEach(([t, [refererInfo, page, domain]]) => {
+        it(`Request site.page and site.domain come from ${t} in bidderRequest.refererInfo`, function () {
+          const request = spec.buildRequests(bidRequests, { refererInfo });
+          const data = JSON.parse(request.data);
+          expect(data.site.page).to.equal(page);
+          expect(data.site.domain).to.equal(domain);
+        });
+      });
+
+      it('Request site.ref comes from bidderRequest.refererInfo.ref', function () {
+        const request = spec.buildRequests(bidRequests, {
+          refererInfo: { page: 'https://video-publisher.example/watch/123', ref: 'https://search.example/' }
+        });
+        expect(JSON.parse(request.data).site.ref).to.equal('https://search.example/');
       });
 
       it('Set sizes from mediaTypes object', function () {
-        let newBannerRequest = utils.deepClone(bidRequests);
+        const newBannerRequest = utils.deepClone(bidRequests);
         delete newBannerRequest[0].sizes;
-        let request = spec.buildRequests(newBannerRequest);
-        let data = JSON.parse(request.data);
+        const request = spec.buildRequests(newBannerRequest);
+        const data = JSON.parse(request.data);
         expect(data.sizes).to.equal(undefined);
       });
       it('Check request banner object present', function () {
-        let newBannerRequest = utils.deepClone(bidRequests);
-        let request = spec.buildRequests(newBannerRequest);
-        let data = JSON.parse(request.data);
+        const newBannerRequest = utils.deepClone(bidRequests);
+        const request = spec.buildRequests(newBannerRequest);
+        const data = JSON.parse(request.data);
         expect(data.banner).to.deep.equal(undefined);
       });
       it('Check device, source object not present', function () {
-        let newBannerRequest = utils.deepClone(bidRequests);
-        delete newBannerRequest[0].schain;
-        let request = spec.buildRequests(newBannerRequest);
-        let data = JSON.parse(request.data);
+        const newBannerRequest = utils.deepClone(bidRequests);
+        delete newBannerRequest[0].ortb2;
+        const request = spec.buildRequests(newBannerRequest);
+        const data = JSON.parse(request.data);
         delete data.device;
         delete data.source;
         expect(data.source).to.equal(undefined);
         expect(data.device).to.equal(undefined);
       });
       it('Set content from config, set site.content', function () {
-        let sandbox = sinon.sandbox.create();
+        const sandbox = sinon.createSandbox();
         const content = {
           'id': 'alpha-numeric-id'
         };
@@ -264,13 +291,13 @@ describe('lemmaDigitalBidAdapter', function () {
           };
           return config[key];
         });
-        let request = spec.buildRequests(bidRequests);
-        let data = JSON.parse(request.data);
+        const request = spec.buildRequests(bidRequests);
+        const data = JSON.parse(request.data);
         expect(data.site.content).to.deep.equal(content);
         sandbox.restore();
       });
       it('Set content from config, set app.content', function () {
-        let bidRequest = [{
+        const bidRequest = [{
           bidder: 'lemmadigital',
           params: {
             pubId: 1001,
@@ -294,7 +321,7 @@ describe('lemmaDigitalBidAdapter', function () {
             },
           }
         }];
-        let sandbox = sinon.sandbox.create();
+        const sandbox = sinon.createSandbox();
         const content = {
           'id': 'alpha-numeric-id'
         };
@@ -304,18 +331,18 @@ describe('lemmaDigitalBidAdapter', function () {
           };
           return config[key];
         });
-        let request = spec.buildRequests(bidRequest);
-        let data = JSON.parse(request.data);
+        const request = spec.buildRequests(bidRequest);
+        const data = JSON.parse(request.data);
         expect(data.app.content).to.deep.equal(content);
         sandbox.restore();
       });
       it('Set tmax from requestBids method', function () {
-        let request = spec.buildRequests(bidRequests);
-        let data = JSON.parse(request.data);
+        const request = spec.buildRequests(bidRequests);
+        const data = JSON.parse(request.data);
         expect(data.tmax).to.deep.equal(300);
       });
       it('Request params check without mediaTypes object', function () {
-        let bidRequests = [{
+        const bidRequests = [{
           bidder: 'lemmadigital',
           params: {
             pubId: 1001,
@@ -327,8 +354,8 @@ describe('lemmaDigitalBidAdapter', function () {
             [300, 600]
           ]
         }];
-        let request = spec.buildRequests(bidRequests);
-        let data = JSON.parse(request.data);
+        const request = spec.buildRequests(bidRequests);
+        const data = JSON.parse(request.data);
         expect(data.imp[0].banner.w).to.equal(300); // width
         expect(data.imp[0].banner.h).to.equal(250); // height
         expect(data.imp[0].banner.format).exist.and.to.be.an('array');
@@ -338,8 +365,8 @@ describe('lemmaDigitalBidAdapter', function () {
       });
       it('Request params check: without tagId', function () {
         delete bidRequests[0].params.adunitId;
-        let request = spec.buildRequests(bidRequests);
-        let data = JSON.parse(request.data);
+        const request = spec.buildRequests(bidRequests);
+        const data = JSON.parse(request.data);
         expect(data.site.domain).to.be.a('string'); // domain should be set
         expect(data.site.publisher.id).to.equal(bidRequests[0].params.pubId.toString()); // publisher Id
         expect(data.imp[0].tagid).to.equal(undefined); // tagid
@@ -347,7 +374,7 @@ describe('lemmaDigitalBidAdapter', function () {
         expect(data.imp[0].bidfloor).to.equal(bidRequests[0].params.bidFloor);
       });
       it('Request params multi size format object check', function () {
-        let bidRequests = [{
+        const bidRequests = [{
           bidder: 'lemmadigital',
           mediaTypes: {
             banner: {
@@ -413,7 +440,7 @@ describe('lemmaDigitalBidAdapter', function () {
         expect(data.imp[0].banner.format[0].h).to.equal(250); // height
       });
       it('Request params currency check', function () {
-        let bidRequest = [{
+        const bidRequest = [{
           bidder: 'lemmadigital',
           mediaTypes: {
             banner: {
@@ -450,8 +477,8 @@ describe('lemmaDigitalBidAdapter', function () {
         expect(data.imp[0].bidfloorcur).to.equal('USD');
       });
       it('Request params check for video ad', function () {
-        let request = spec.buildRequests(videoBidRequests);
-        let data = JSON.parse(request.data);
+        const request = spec.buildRequests(videoBidRequests);
+        const data = JSON.parse(request.data);
         expect(data.imp[0].video).to.exist;
         expect(data.imp[0].tagid).to.equal('1');
         expect(data.imp[0]['video']['mimes']).to.exist.and.to.be.an('array');
@@ -459,9 +486,9 @@ describe('lemmaDigitalBidAdapter', function () {
         expect(data.imp[0]['video']['mimes'][1]).to.equal(videoBidRequests[0].params.video['mimes'][1]);
         expect(data.imp[0]['video']['minduration']).to.equal(videoBidRequests[0].params.video['minduration']);
         expect(data.imp[0]['video']['maxduration']).to.equal(videoBidRequests[0].params.video['maxduration']);
-        expect(data.imp[0]['video']['w']).to.equal(videoBidRequests[0].mediaTypes.video.playerSize[0]);
-        expect(data.imp[0]['video']['h']).to.equal(videoBidRequests[0].mediaTypes.video.playerSize[1]);
-        expect(data.source.ext.schain).to.deep.equal(videoBidRequests[0].schain);
+        expect(data.imp[0]['video']['w']).to.equal(videoBidRequests[0].mediaTypes.video.playerSize[0][0]);
+        expect(data.imp[0]['video']['h']).to.equal(videoBidRequests[0].mediaTypes.video.playerSize[0][1]);
+        expect(data.source.ext.schain).to.deep.equal(videoBidRequests[0].ortb2.source.ext.schain);
       });
       describe('setting imp.floor using floorModule', function () {
         /*
@@ -472,7 +499,7 @@ describe('lemmaDigitalBidAdapter', function () {
 
         let newRequest;
         let floorModuleTestData;
-        let getFloor = function (req) {
+        const getFloor = function (req) {
           return floorModuleTestData[req.mediaType];
         };
 
@@ -494,7 +521,7 @@ describe('lemmaDigitalBidAdapter', function () {
         it('bidfloor should be undefined if calculation is <= 0', function () {
           floorModuleTestData.banner.floor = 0; // lowest of them all
           newRequest[0].params.bidFloor = undefined;
-          let request = spec.buildRequests(newRequest);
+          const request = spec.buildRequests(newRequest);
           let data = JSON.parse(request.data);
           data = data.imp[0];
           expect(data.bidfloor).to.equal(undefined);
@@ -503,7 +530,7 @@ describe('lemmaDigitalBidAdapter', function () {
         it('ignore floormodule o/p if floor is not number', function () {
           floorModuleTestData.banner.floor = 'INR';
           newRequest[0].params.bidFloor = undefined;
-          let request = spec.buildRequests(newRequest);
+          const request = spec.buildRequests(newRequest);
           let data = JSON.parse(request.data);
           data = data.imp[0];
           expect(data.bidfloor).to.equal(undefined); // video will be lowest now
@@ -512,7 +539,7 @@ describe('lemmaDigitalBidAdapter', function () {
         it('ignore floormodule o/p if currency is not matched', function () {
           floorModuleTestData.banner.currency = 'INR';
           newRequest[0].params.bidFloor = undefined;
-          let request = spec.buildRequests(newRequest);
+          const request = spec.buildRequests(newRequest);
           let data = JSON.parse(request.data);
           data = data.imp[0];
           expect(data.bidfloor).to.equal(undefined); // video will be lowest now
@@ -520,7 +547,7 @@ describe('lemmaDigitalBidAdapter', function () {
 
         it('bidFloor is not passed, use minimum from floorModule', function () {
           newRequest[0].params.bidFloor = undefined;
-          let request = spec.buildRequests(newRequest);
+          const request = spec.buildRequests(newRequest);
           let data = JSON.parse(request.data);
           data = data.imp[0];
           expect(data.bidfloor).to.equal(1.5);
@@ -528,7 +555,7 @@ describe('lemmaDigitalBidAdapter', function () {
 
         it('bidFloor is passed as 1, use min of floorModule as it is highest', function () {
           newRequest[0].params.bidFloor = '1.0';// yes, we want it as a string
-          let request = spec.buildRequests(newRequest);
+          const request = spec.buildRequests(newRequest);
           let data = JSON.parse(request.data);
           data = data.imp[0];
           expect(data.bidfloor).to.equal(1.5);
@@ -536,8 +563,8 @@ describe('lemmaDigitalBidAdapter', function () {
       });
       describe('Response checking', function () {
         it('should check for valid response values', function () {
-          let request = spec.buildRequests(bidRequests);
-          let response = spec.interpretResponse(bidResponses, request);
+          const request = spec.buildRequests(bidRequests);
+          const response = spec.interpretResponse(bidResponses, request);
           expect(response).to.be.an('array').with.length.above(0);
           expect(response[0].requestId).to.equal(bidResponses.body.seatbid[0].bid[0].impid);
           expect(response[0].cpm).to.equal((bidResponses.body.seatbid[0].bid[0].price).toFixed(2));
@@ -554,14 +581,14 @@ describe('lemmaDigitalBidAdapter', function () {
           expect(response[0].ttl).to.equal(300);
         });
         it('should check for valid banner mediaType in request', function () {
-          let request = spec.buildRequests(bidRequests);
-          let response = spec.interpretResponse(bidResponses, request);
+          const request = spec.buildRequests(bidRequests);
+          const response = spec.interpretResponse(bidResponses, request);
 
           expect(response[0].mediaType).to.equal('banner');
         });
         it('should check for valid video mediaType in request', function () {
-          let request = spec.buildRequests(videoBidRequests);
-          let response = spec.interpretResponse(videoBidResponse, request);
+          const request = spec.buildRequests(videoBidRequests);
+          const response = spec.interpretResponse(videoBidResponse, request);
 
           expect(response[0].mediaType).to.equal('video');
         });
@@ -571,7 +598,7 @@ describe('lemmaDigitalBidAdapter', function () {
       let sandbox, utilsMock, newVideoRequest;
       beforeEach(() => {
         utilsMock = sinon.mock(utils);
-        sandbox = sinon.sandbox.create();
+        sandbox = sinon.createSandbox();
         sandbox.spy(utils, 'logWarn');
         newVideoRequest = utils.deepClone(videoBidRequests);
       });
@@ -584,18 +611,18 @@ describe('lemmaDigitalBidAdapter', function () {
       it('Video params from mediaTypes and params obj of bid are not present', function () {
         delete newVideoRequest[0].mediaTypes.video;
         delete newVideoRequest[0].params.video;
-        let request = spec.buildRequests(newVideoRequest);
+        const request = spec.buildRequests(newVideoRequest);
         expect(request).to.equal(undefined);
       });
 
       it('Should consider video params from mediaType object of bid', function () {
         delete newVideoRequest[0].params.video;
 
-        let request = spec.buildRequests(newVideoRequest);
-        let data = JSON.parse(request.data);
+        const request = spec.buildRequests(newVideoRequest);
+        const data = JSON.parse(request.data);
         expect(data.imp[0].video).to.exist;
-        expect(data.imp[0]['video']['w']).to.equal(videoBidRequests[0].mediaTypes.video.playerSize[0]);
-        expect(data.imp[0]['video']['h']).to.equal(videoBidRequests[0].mediaTypes.video.playerSize[1]);
+        expect(data.imp[0]['video']['w']).to.equal(videoBidRequests[0].mediaTypes.video.playerSize[0][0]);
+        expect(data.imp[0]['video']['h']).to.equal(videoBidRequests[0].mediaTypes.video.playerSize[0][1]);
         expect(data.imp[0]['video']['battr']).to.equal(undefined);
       });
     });
@@ -603,7 +630,7 @@ describe('lemmaDigitalBidAdapter', function () {
       const syncurl_iframe = 'https://sync.lemmadigital.com/js/usersync.html?pid=1001';
       let sandbox;
       beforeEach(function () {
-        sandbox = sinon.sandbox.create();
+        sandbox = sinon.createSandbox();
       });
       afterEach(function () {
         sandbox.restore();
@@ -619,5 +646,11 @@ describe('lemmaDigitalBidAdapter', function () {
         expect(spec.getUserSyncs({ iframeEnabled: false }, {}, undefined, undefined)).to.deep.equal(undefined);
       });
     });
+  });
+});
+
+describe('lemmaDigitalBidAdapter consent IDs', function () {
+  it('declares its GVL ID', function () {
+    expect(spec.gvlid).to.equal(1329);
   });
 });

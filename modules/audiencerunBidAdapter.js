@@ -1,3 +1,6 @@
+import { getCurrencyFromBidderRequest } from '../libraries/ortb2Utils/currency.js';
+import { registerBidder } from '../src/adapters/bidderFactory.js';
+import { BANNER } from '../src/mediaTypes.js';
 import {
   _each,
   deepAccess,
@@ -7,10 +10,9 @@ import {
   isFn,
   logError,
   triggerPixel,
+  getParentWindow,
+  getWindowTop,
 } from '../src/utils.js';
-import {config} from '../src/config.js';
-import {registerBidder} from '../src/adapters/bidderFactory.js';
-import {BANNER} from '../src/mediaTypes.js';
 
 /**
  * @typedef {import('../src/adapters/bidderFactory.js').BidRequest} BidRequest
@@ -47,7 +49,7 @@ function getBidFloor(bid) {
       mediaType: BANNER,
       size: '*',
     });
-    return bidFloor.floor;
+    return bidFloor?.floor;
   } catch (_) {
     return 0;
   }
@@ -61,13 +63,13 @@ function getBidFloor(bid) {
 function getPageReferer() {
   let t, e;
   do {
-    t = t ? t.parent : window;
+    t = t ? getParentWindow(t) : window;
     try {
       e = t.document.referrer;
     } catch (_) {
       break;
     }
-  } while (t !== window.top);
+  } while (t !== getWindowTop());
   return e;
 }
 
@@ -78,7 +80,7 @@ function getPageReferer() {
  * @return {string}
  */
 function getPageUrl(bidderRequest) {
-  return bidderRequest?.refererInfo?.page
+  return bidderRequest?.refererInfo?.page;
 }
 
 export const spec = {
@@ -136,14 +138,14 @@ export const spec = {
       referer: deepAccess(bidderRequest, 'refererInfo.topmostLocation'),
       // TODO: please do not send internal data structures over the network
       refererInfo: deepAccess(bidderRequest, 'refererInfo.legacy'),
-      currencyCode: config.getConfig('currency.adServerCurrency'),
-      timeout: config.getConfig('bidderTimeout'),
+      currencyCode: getCurrencyFromBidderRequest(bidderRequest),
+      timeout: bidderRequest?.timeout,
       bids,
     };
 
     payload.uspConsent = deepAccess(bidderRequest, 'uspConsent');
-    payload.schain = deepAccess(bidRequests, '0.schain');
-    payload.userId = deepAccess(bidRequests, '0.userIdAsEids') || []
+    payload.schain = deepAccess(bidRequests, '0.ortb2.source.ext.schain');
+    payload.userId = deepAccess(bidRequests, '0.userIdAsEids') || [];
 
     if (bidderRequest && bidderRequest.gdprConsent) {
       payload.gdpr = {

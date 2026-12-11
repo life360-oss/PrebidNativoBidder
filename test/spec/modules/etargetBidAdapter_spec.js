@@ -1,13 +1,14 @@
-import {assert, expect} from 'chai';
-import {spec} from 'modules/etargetBidAdapter.js';
+import { assert } from 'chai';
+import { spec } from 'modules/etargetBidAdapter.js';
 import { BANNER, VIDEO } from 'src/mediaTypes.js';
 import { deepClone } from 'src/utils.js';
+import { config } from 'src/config.js';
 
 describe('etarget adapter', function () {
-  let serverResponse, bidRequest, bidResponses;
+  let serverResponse, bidRequest;
   let bids = [];
   describe('isBidRequestValid', function () {
-    let bid = {
+    const bid = {
       'bidder': 'etarget',
       'params': {
         'refid': '55410',
@@ -22,40 +23,96 @@ describe('etarget adapter', function () {
 
   describe('buildRequests', function () {
     it('should pass multiple bids via single request', function () {
-      let request = spec.buildRequests(bids);
-      let parsedUrl = parseUrl(request.url);
+      const request = spec.buildRequests(bids);
+      const parsedUrl = parseUrl(request.url);
       assert.lengthOf(parsedUrl.items, 7);
     });
 
+    Object.entries({
+      'the frame URL from bidderRequest.refererInfo': [{
+        page: 'https://video-publisher.example/watch/123?ep=4',
+        frameLocation: 'https://frame.example/player/1?ep=4'
+      }, 'https://frame.example/player/1?ep=4']
+    }).forEach(([t, [refererInfo, expected]]) => {
+      it(`should send ${t} in metaData`, function () {
+        const request = spec.buildRequests([bids[0]], { refererInfo });
+        assert.deepEqual(request.data.metaData.referer, [expected]);
+      });
+    });
+
+    describe('page meta tags', function () {
+      let els, originalTitle;
+      beforeEach(function () {
+        originalTitle = document.title;
+        document.title = 'A page';
+        els = [['property', 'og:url', 'https://video-publisher.example/watch/123?ep=4'], ['name', 'description', 'A description'], ['name', 'description', 'Another description']].map(([attr, name, content]) => {
+          const meta = document.createElement('meta');
+          meta.setAttribute(attr, name);
+          meta.content = content;
+          document.head.appendChild(meta);
+          return meta;
+        });
+        const dual = document.createElement('meta');
+        dual.setAttribute('name', 'twitter:url');
+        dual.setAttribute('property', 'og:url');
+        dual.content = 'https://publisher.example/private';
+        document.head.appendChild(dual);
+        els.push(dual);
+        const base = document.createElement('base');
+        base.href = 'https://video-publisher.example/watch/123?ep=4';
+        document.head.appendChild(base);
+        els.push(base);
+      });
+      afterEach(function () {
+        els.forEach(el => el.remove());
+        document.title = originalTitle;
+        config.resetConfig();
+      });
+
+      it('should send them by default', function () {
+        const { metaData } = spec.buildRequests([bids[0]], { refererInfo: { page: 'https://video-publisher.example/watch/123?ep=4' } }).data;
+        assert.deepEqual(metaData['og:url'], ['https://video-publisher.example/watch/123?ep=4']);
+        assert.deepEqual(metaData.description, ['A description', 'Another description']);
+        assert.deepEqual(metaData.title, ['A page']);
+        assert.deepEqual(metaData.base, ['https://video-publisher.example/watch/123?ep=4']);
+      });
+
+      it('should not send them when transmitPageDetail is denied', function () {
+        config.setConfig({ pageDetail: { reduce: true } });
+        const { metaData } = spec.buildRequests([bids[0]], { refererInfo: { page: 'https://video-publisher.example/watch/123?ep=4' } }).data;
+        ['og:url', 'description', 'title', 'base'].forEach(key => assert.notProperty(metaData, key));
+        assert.deepEqual(metaData.referer, ['']);
+      });
+    });
+
     it('should be an object', function () {
-      let request = spec.buildRequests(bids);
+      const request = spec.buildRequests(bids);
       assert.isNotNull(request.metaData);
     });
 
     it('should handle global request parameters', function () {
-      let parsedUrl = parseUrl(spec.buildRequests([bids[0]]).url);
+      const parsedUrl = parseUrl(spec.buildRequests([bids[0]]).url);
       assert.equal(parsedUrl.path, 'https://sk.search.etargetnet.com/hb');
     });
 
     it('should set correct request method', function () {
-      let request = spec.buildRequests([bids[0]]);
+      const request = spec.buildRequests([bids[0]]);
       assert.equal(request.method, 'POST');
     });
 
     it('should attach floor param when either bid param or getFloor function exists', function () {
       // let getFloorResponse = { currency: 'EUR', floor: 5 };
-      let request = null;
-      let bidRequest = deepClone(bids[0]);
+      const bidRequest = deepClone(bids[0]);
 
       // floor param has to be NULL
-      request = spec.buildRequests([bidRequest]);
+      const request = spec.buildRequests([bidRequest]);
       assert.equal(typeof request.floors, 'undefined');
     });
 
     it('should correctly form bid items', function () {
-      let bidList = bids;
-      let request = spec.buildRequests(bidList);
-      let parsedUrl = parseUrl(request.url);
+      const bidList = bids;
+      const request = spec.buildRequests(bidList);
+      const parsedUrl = parseUrl(request.url);
       assert.deepEqual(parsedUrl.items, [
         {
           refid: '1',
@@ -105,35 +162,32 @@ describe('etarget adapter', function () {
 
     it('should not change original validBidRequests object', function () {
       var resultBids = JSON.parse(JSON.stringify(bids[0]));
-      let request = spec.buildRequests([bids[0]]);
+      spec.buildRequests([bids[0]]);
+
       assert.deepEqual(resultBids, bids[0]);
     });
 
     describe('gdpr', function () {
       it('should send GDPR Consent data to etarget if gdprApplies', function () {
-        let resultBids = JSON.parse(JSON.stringify(bids[0]));
-        let request = spec.buildRequests([bids[0]], {gdprConsent: {gdprApplies: true, consentString: 'concentDataString'}});
-        let parsedUrl = parseUrl(request.url).query;
+        const request = spec.buildRequests([bids[0]], { gdprConsent: { gdprApplies: true, consentString: 'concentDataString' } });
+        const parsedUrl = parseUrl(request.url).query;
 
         assert.equal(parsedUrl.gdpr, 'true');
         assert.equal(parsedUrl.gdpr_consent, 'concentDataString');
       });
 
-      it('should not send GDPR Consent data to etarget if gdprApplies is false or undefined', function () {
-        let resultBids = JSON.parse(JSON.stringify(bids[0]));
-        let request = spec.buildRequests([bids[0]], {gdprConsent: {gdprApplies: false, consentString: 'concentDataString'}});
-        let parsedUrl = parseUrl(request.url).query;
+      [false, undefined].forEach(value => {
+        it(`should not send GDPR Consent data to etarget if gdprApplies is ${value}`, function () {
+          const request = spec.buildRequests([bids[0]], { gdprConsent: { gdprApplies: value, consentString: 'concentDataString' } });
+          const parsedUrl = parseUrl(request.url).query;
 
-        assert.ok(!parsedUrl.gdpr);
-        assert.ok(!parsedUrl.gdpr_consent);
-
-        request = spec.buildRequests([bids[0]], {gdprConsent: {gdprApplies: undefined, consentString: 'concentDataString'}});
-        assert.ok(!parsedUrl.gdpr);
-        assert.ok(!parsedUrl.gdpr_consent);
+          assert.ok(!parsedUrl.gdpr);
+          assert.ok(!parsedUrl.gdpr_consent);
+        });
       });
 
       it('should return GDPR Consent data with request data', function () {
-        let request = spec.buildRequests([bids[0]], {gdprConsent: {gdprApplies: true, consentString: 'concentDataString'}});
+        let request = spec.buildRequests([bids[0]], { gdprConsent: { gdprApplies: true, consentString: 'concentDataString' } });
 
         assert.deepEqual(request.gdpr, {
           gdpr: true,
@@ -148,21 +202,21 @@ describe('etarget adapter', function () {
 
   describe('interpretResponse', function () {
     it('should respond with empty response when there is empty serverResponse', function () {
-      let result = spec.interpretResponse({ body: {} }, {});
+      const result = spec.interpretResponse({ body: {} }, {});
       assert.deepEqual(result, []);
     });
     it('should respond with empty response when response from server is not banner', function () {
       serverResponse.body[0].response = 'not banner';
       serverResponse.body = [serverResponse.body[0]];
       bidRequest.bids = [bidRequest.bids[0]];
-      let result = spec.interpretResponse(serverResponse, bidRequest);
+      const result = spec.interpretResponse(serverResponse, bidRequest);
 
       assert.deepEqual(result, []);
     });
     it('should interpret server response correctly with one bid', function () {
       serverResponse.body = [serverResponse.body[0]];
       bidRequest.bids = [bidRequest.bids[0]];
-      let result = spec.interpretResponse(serverResponse, bidRequest)[0];
+      const result = spec.interpretResponse(serverResponse, bidRequest)[0];
 
       assert.equal(result.requestId, '2a0cf4e');
       assert.equal(result.cpm, 13.9);
@@ -179,13 +233,13 @@ describe('etarget adapter', function () {
       serverResponse.body = [serverResponse.body[0]];
       bidRequest.bids = [bidRequest.bids[1]];
       bidRequest.netRevenue = 'net';
-      let result = spec.interpretResponse(serverResponse, bidRequest)[0];
+      const result = spec.interpretResponse(serverResponse, bidRequest)[0];
 
       assert.equal(result.netRevenue, true);
     });
 
     it('should create bid response item for every requested item', function () {
-      let result = spec.interpretResponse(serverResponse, bidRequest);
+      const result = spec.interpretResponse(serverResponse, bidRequest);
       assert.lengthOf(result, 5);
     });
 
@@ -200,7 +254,7 @@ describe('etarget adapter', function () {
     });
 
     it('should set mediaType on bid response', function () {
-      const expected = [ BANNER, BANNER, BANNER, VIDEO, VIDEO ];
+      const expected = [BANNER, BANNER, BANNER, VIDEO, VIDEO];
       const result = spec.interpretResponse(serverResponse, bidRequest);
       for (let i = 0; i < result.length; i++) {
         assert.equal(result[i].mediaType, expected[i]);
@@ -242,7 +296,7 @@ describe('etarget adapter', function () {
 
         serverResponse.body = [serverResponse.body[0]];
         bidRequest.bids = [bidRequest.bids[0]];
-        let result = spec.interpretResponse(serverResponse, bidRequest);
+        const result = spec.interpretResponse(serverResponse, bidRequest);
 
         assert.equal(serverResponse.body.length, 1);
         assert.equal(serverResponse.body[0].response, 'banner');
@@ -257,7 +311,7 @@ describe('etarget adapter', function () {
         bidRequest.bids = [bidRequest.bids[0]];
 
         bidRequest.bids[0].sizes = [['101', '150']];
-        let result = spec.interpretResponse(serverResponse, bidRequest);
+        const result = spec.interpretResponse(serverResponse, bidRequest);
 
         assert.equal(serverResponse.body.length, 1);
         assert.equal(serverResponse.body[0].response, 'banner');
@@ -271,19 +325,18 @@ describe('etarget adapter', function () {
         serverResponse.body = [serverResponse.body[0]];
         bidRequest.bids = [bidRequest.bids[0]];
 
-        bidRequest.bids[0].sizes = [['300', '250'], ['250', '300'], ['300', '600'], ['600', '300']]
-        let result = spec.interpretResponse(serverResponse, bidRequest);
+        bidRequest.bids[0].sizes = [['300', '250'], ['250', '300'], ['300', '600'], ['600', '300']];
+        const result = spec.interpretResponse(serverResponse, bidRequest);
 
         assert.equal(result[0].width, 300);
         assert.equal(result[0].height, 600);
       });
-    })
+    });
   });
 
   beforeEach(function () {
-    let sizes = [[250, 300], [300, 250], [300, 600]];
-    let placementCode = ['div-01', 'div-02', 'div-03', 'div-04', 'div-05'];
-    let params = [{refid: 1, country: 1, url: 'some// there'}, {refid: 2, country: 1, someVar: 'someValue', pt: 'gross'}, {refid: 3, country: 1, pdom: 'home'}, {refid: 5, country: 1, pt: 'net'}, {refid: 6, country: 1, pt: 'gross'}];
+    const placementCode = ['div-01', 'div-02', 'div-03', 'div-04', 'div-05'];
+    const params = [{ refid: 1, country: 1, url: 'some// there' }, { refid: 2, country: 1, someVar: 'someValue', pt: 'gross' }, { refid: 3, country: 1, pdom: 'home' }, { refid: 5, country: 1, pt: 'net' }, { refid: 6, country: 1, pt: 'gross' }];
     bids = [
       {
         adUnitCode: placementCode[0],

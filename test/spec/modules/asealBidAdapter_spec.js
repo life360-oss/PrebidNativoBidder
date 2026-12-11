@@ -4,13 +4,12 @@ import {
   BIDDER_CODE,
   API_ENDPOINT,
   HEADER_AOTTER_VERSION,
-  WEB_SESSION_ID_KEY,
+  WEB_SESSION_ID_KEY, storage
 } from 'modules/asealBidAdapter.js';
-import { getRefererInfo } from 'src/refererDetection.js';
+import { getUnredactedRefererInfo } from 'src/refererDetection.js';
 import { newBidder } from 'src/adapters/bidderFactory.js';
 import { config } from 'src/config.js';
 import * as utils from 'src/utils.js';
-import { storage } from 'modules/asealBidAdapter.js';
 
 const TEST_CLIENT_ID = 'TEST_CLIENT_ID';
 const TEST_WEB_SESSION_ID = 'TEST_WEB_SESSION_ID';
@@ -41,7 +40,7 @@ describe('asealBidAdapter', () => {
       },
     };
 
-    sandbox = sinon.sandbox.create();
+    sandbox = sinon.createSandbox();
     sandbox.stub(utils, 'getWindowTop').returns(w);
     sandbox.stub(utils, 'getWindowSelf').returns(w);
     done();
@@ -87,7 +86,7 @@ describe('asealBidAdapter', () => {
     });
 
     it('should return false when required params are not passed', () => {
-      let invalidBid = Object.assign({}, bid);
+      const invalidBid = Object.assign({}, bid);
       delete invalidBid.params;
       invalidBid.params = {};
       expect(spec.isBidRequestValid(invalidBid)).to.equal(false);
@@ -129,7 +128,7 @@ describe('asealBidAdapter', () => {
       ];
 
       const bidderRequest = {
-        refererInfo: getRefererInfo(),
+        refererInfo: getUnredactedRefererInfo(),
       };
 
       config.setConfig({
@@ -176,6 +175,13 @@ describe('asealBidAdapter', () => {
       expect(request.data.device).deep.equal({
         webSessionId: TEST_WEB_SESSION_ID,
       });
+    });
+
+    it('should send an empty dt when transmitPageDetail is denied', () => {
+      config.setConfig({ pageDetail: { reduce: true } });
+      const request = spec.buildRequests([{ bidder: BIDDER_CODE, params: { placeUid: '123' } }], {})[0];
+      expect(request.data.payload.meta.dt).to.equal('');
+      expect(request.data.payload.meta.dl).to.equal(w.location.href);
     });
   });
 

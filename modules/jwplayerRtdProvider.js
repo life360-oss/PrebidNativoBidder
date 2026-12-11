@@ -9,12 +9,13 @@
  * @requires module:modules/realTimeData
  */
 
-import {submodule} from '../src/hook.js';
-import {config} from '../src/config.js';
-import {ajaxBuilder} from '../src/ajax.js';
-import { deepAccess, logError, logWarn } from '../src/utils.js'
-import {find} from '../src/polyfill.js';
-import {getGlobal} from '../src/prebidGlobal.js';
+import { submodule } from '../src/hook.js';
+import { config } from '../src/config.js';
+import { ajaxBuilder } from '../src/ajax.js';
+import { deepAccess, logError, logWarn } from '../src/utils.js';
+import { getGlobal } from '../src/prebidGlobal.js';
+import { addRedactedPaths } from '../src/activities/redactor.js';
+import { ACTIVITY_TRANSMIT_PAGE_DETAIL } from '../src/activities/activities.js';
 
 /**
  * @typedef {import('../modules/rtdModule/index.js').RtdSubmodule} RtdSubmodule
@@ -53,9 +54,9 @@ export const jwplayerSubmodule = {
   init
 };
 
-config.getConfig('realTimeData', ({realTimeData}) => {
+config.getConfig('realTimeData', ({ realTimeData }) => {
   const providers = realTimeData.dataProviders;
-  const jwplayerProvider = providers && find(providers, pr => pr.name && pr.name.toLowerCase() === SUBMODULE_NAME);
+  const jwplayerProvider = providers && providers.find(pr => pr.name && pr.name.toLowerCase() === SUBMODULE_NAME);
   const params = jwplayerProvider && jwplayerProvider.params;
   if (!params) {
     return;
@@ -65,6 +66,14 @@ config.getConfig('realTimeData', ({realTimeData}) => {
 });
 
 submodule('realTimeData', jwplayerSubmodule);
+
+// When `transmitPageDetail` is denied (for example with `pageDetail`), remove the video id publishers give this
+// module (`jwTargeting.mediaID` in `site.ext.data` or `ortb2Imp.ext.data`) and the targeting it adds to bids
+// (which carries the content id). The segments still reach bidders in `site.content.data`, without the content ids.
+addRedactedPaths(ACTIVITY_TRANSMIT_PAGE_DETAIL, {
+  ortb2: ['site.ext.data.jwTargeting.mediaID'],
+  bidRequest: [`rtd.${SUBMODULE_NAME}.targeting`, 'ortb2Imp.ext.data.jwTargeting.mediaID']
+});
 
 function init(provider, userConsent) {
   return true;
@@ -117,12 +126,16 @@ function parsePlaylistItem(response) {
   try {
     const data = JSON.parse(response);
     if (!data) {
-      throw ('Empty response');
+      const msg = 'Empty response';
+      logError(msg);
+      return item;
     }
 
     const playlist = data.playlist;
     if (!playlist || !playlist.length) {
-      throw ('Empty playlist');
+      const msg = 'Empty playlist';
+      logError(msg);
+      return item;
     }
 
     item = playlist[0];
@@ -268,7 +281,7 @@ export function getVatFromPlayer(playerDivId, mediaID) {
     return null;
   }
 
-  const item = mediaID ? find(player.getPlaylist(), item => item.mediaid === mediaID) : player.getPlaylistItem();
+  const item = mediaID ? ((player.getPlaylist()) || []).find(item => item.mediaid === mediaID) : player.getPlaylistItem();
   if (!item) {
     return null;
   }
@@ -278,7 +291,7 @@ export function getVatFromPlayer(playerDivId, mediaID) {
   const description = item.description;
   const mediaUrl = item.file;
   const segments = item.jwpseg;
-  cachePlaylistItem(item, mediaID)
+  cachePlaylistItem(item, mediaID);
 
   return {
     segments,
@@ -302,7 +315,7 @@ export function formatTargetingResponse(vat) {
   if (mediaID) {
     targeting.content = {
       id: getContentId(mediaID)
-    }
+    };
   }
   return targeting;
 }
@@ -341,7 +354,7 @@ export function getContentData(mediaId, segments) {
   };
 
   if (mediaId) {
-    contentData.ext.cids = [mediaId];
+    contentData.ext.cids = contentData.cids = [mediaId];
   }
 
   if (segments) {
@@ -357,8 +370,8 @@ export function addOrtbSiteContent(ortb2, contentId, contentData, contentTitle, 
     ortb2 = {};
   }
 
-  let site = ortb2.site = ortb2.site || {};
-  let content = site.content = site.content || {};
+  const site = ortb2.site = ortb2.site || {};
+  const content = site.content = site.content || {};
 
   if (shouldOverride(content.id, contentId, overrideContentId)) {
     content.id = contentId;
@@ -447,7 +460,7 @@ export function getPlayer(playerDivId) {
     return;
   }
 
-  let errorMessage = `player Div ID ${playerDivId} did not match any players.`;
+  const errorMessage = `player Div ID ${playerDivId} did not match any players.`;
 
   // If there are multiple instances on the page, we cannot guess which one should be targeted.
   if (playerOnPageCount > 1) {

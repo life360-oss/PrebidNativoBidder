@@ -47,17 +47,15 @@ const REQUEST = [{
 }];
 
 const DEFAULT_OPTIONS = {
-  userId: {
-    britepoolid: 'pangle-britepool',
-    criteoId: 'pangle-criteo',
-    digitrustid: { data: { id: 'pangle-digitrust' } },
-    id5id: { uid: 'pangle-id5' },
-    idl_env: 'pangle-idl-env',
-    lipb: { lipbid: 'pangle-liveintent' },
-    netId: 'pangle-netid',
-    parrableId: { eid: 'pangle-parrable' },
-    pubcid: 'pangle-pubcid',
-    tdid: 'pangle-ttd',
+  ortb2: {
+    user: {
+      ext: {
+        eids: [
+          { source: 'criteo.com', uids: [{ id: 'pangle-criteo', atype: 1 }] },
+          { source: 'pubcid.org', uids: [{ id: 'pangle-pubcid', atype: 1 }] },
+        ]
+      }
+    }
   }
 };
 
@@ -91,7 +89,7 @@ const RESPONSE = {
               'bidder': {
                 'pangle': {
                   'brand_id': 334553,
-                  'auction_id': 514667951122925701,
+                  'auction_id': '514667951122925701',
                   'bidder_id': 2,
                   'bid_ad_type': 0
                 }
@@ -108,7 +106,7 @@ const RESPONSE = {
 describe('pangle bid adapter', function () {
   describe('isBidRequestValid', function () {
     it('should accept request if placementid and appid is passed', function () {
-      let bid = {
+      const bid = {
         bidder: 'pangle',
         params: {
           token: 'xxx',
@@ -117,7 +115,7 @@ describe('pangle bid adapter', function () {
       expect(spec.isBidRequestValid(bid)).to.equal(true);
     });
     it('reject requests without params', function () {
-      let bid = {
+      const bid = {
         bidder: 'pangle',
         params: {}
       };
@@ -127,22 +125,32 @@ describe('pangle bid adapter', function () {
 
   describe('buildRequests', function () {
     it('creates request data', function () {
-      let request1 = spec.buildRequests(REQUEST, DEFAULT_OPTIONS)[0];
+      const request1 = spec.buildRequests(REQUEST, DEFAULT_OPTIONS)[0];
       expect(request1).to.exist.and.to.be.a('object');
       const payload1 = request1.data;
       expect(payload1.imp[0]).to.have.property('id', REQUEST[0].bidId);
 
-      let request2 = spec.buildRequests(REQUEST, DEFAULT_OPTIONS)[1];
+      const request2 = spec.buildRequests(REQUEST, DEFAULT_OPTIONS)[1];
       expect(request2).to.exist.and.to.be.a('object');
       const payload2 = request2.data;
       expect(payload2.imp[0]).to.have.property('id', REQUEST[1].bidId);
+    });
+
+    it('passes user ID EIDs through without adding a pangle id EID', function () {
+      const payload = spec.buildRequests(REQUEST, DEFAULT_OPTIONS)[0].data;
+      expect(payload.user.ext.eids).to.deep.equal(DEFAULT_OPTIONS.ortb2.user.ext.eids);
+    });
+
+    it('does not add a pangle id EID for a raw bidderRequest.userId', function () {
+      const payload = spec.buildRequests(REQUEST, { userId: { pubcid: 'raw' } })[0].data;
+      expect(payload.user?.ext?.eids).to.equal(undefined);
     });
   });
 
   describe('interpretResponse', function () {
     it('has bids', function () {
-      let request = spec.buildRequests(REQUEST, DEFAULT_OPTIONS)[0];
-      let bids = spec.interpretResponse(RESPONSE, request);
+      const request = spec.buildRequests(REQUEST, DEFAULT_OPTIONS)[0];
+      const bids = spec.interpretResponse(RESPONSE, request);
       expect(bids).to.be.an('array').that.is.not.empty;
       validateBidOnIndex(0);
 
@@ -160,7 +168,7 @@ describe('pangle bid adapter', function () {
     });
 
     it('handles empty response', function () {
-      let request = spec.buildRequests(REQUEST, DEFAULT_OPTIONS)[0];
+      const request = spec.buildRequests(REQUEST, DEFAULT_OPTIONS)[0];
       const EMPTY_RESP = Object.assign({}, RESPONSE, { 'body': {} });
       const bids = spec.interpretResponse(EMPTY_RESP, request);
       expect(bids).to.be.empty;
@@ -176,17 +184,17 @@ describe('pangle bid adapter', function () {
     });
 
     it('should return correct device type: tablet', function () {
-      let deviceType = spec.getDeviceType(tablet);
+      const deviceType = spec.getDeviceType(tablet);
       expect(deviceType).to.equal(5);
     });
 
     it('should return correct device type: mobile', function () {
-      let deviceType = spec.getDeviceType(mobile);
+      const deviceType = spec.getDeviceType(mobile);
       expect(deviceType).to.equal(4);
     });
 
     it('should return correct device type: desktop', function () {
-      let deviceType = spec.getDeviceType(desktop);
+      const deviceType = spec.getDeviceType(desktop);
       expect(deviceType).to.equal(2);
     });
   });
@@ -252,6 +260,12 @@ describe('Pangle Adapter with video', function() {
     it('should create a POST request for video bid', function() {
       const requests = spec.buildRequests(videoBidRequest, bidderRequest);
       expect(requests[0].method).to.equal('POST');
+    });
+
+    it('should not set a contentType, so no CORS preflight is triggered', function() {
+      const requests = spec.buildRequests(videoBidRequest, bidderRequest);
+      expect(requests[0].options?.contentType).to.be.undefined;
+      expect(requests[0].options.withCredentials).to.equal(true);
     });
 
     it('should have a valid URL and payload for an out-stream video bid', function () {
@@ -381,11 +395,18 @@ describe('pangle multi-format ads', function () {
     const interpretedResponse = spec.interpretResponse(bannerResponse, request);
     const bid = interpretedResponse[0];
     expect(bid.mediaType).to.equal('banner');
-  })
+  });
   it('should set mediaType to video', function() {
     const request = spec.buildRequests(multiRequest, bidderRequest)[0];
     const interpretedResponse = spec.interpretResponse(videoResponse, request);
     const bid = interpretedResponse[0];
     expect(bid.mediaType).to.equal('video');
-  })
+  });
+});
+
+describe('pangleBidAdapter consent IDs', function () {
+  it('declares its Google Additional Consent provider ID', function () {
+    expect(spec.acpId).to.equal(3100);
+    expect(spec.gvlid).to.be.undefined;
+  });
 });

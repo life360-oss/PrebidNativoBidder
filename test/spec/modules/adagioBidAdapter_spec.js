@@ -2,7 +2,6 @@ import * as utils from '../../../src/utils.js';
 import {
   BB_RENDERER_URL,
   ENDPOINT,
-  VERSION,
   _internal,
   setExtraParam,
   spec
@@ -12,6 +11,8 @@ import { config } from '../../../src/config.js';
 import { executeRenderer } from '../../../src/Renderer.js';
 import { expect } from 'chai';
 import { userSync } from '../../../src/userSync.js';
+import { getGlobal } from '../../../src/prebidGlobal.js';
+import { coppaDataHandler } from '../../../src/consentHandler.js';
 
 const BidRequestBuilder = function BidRequestBuilder(options) {
   const defaults = {
@@ -69,39 +70,6 @@ const BidderRequestBuilder = function BidderRequestBuilder(options) {
 describe('Adagio bid adapter', () => {
   let utilsMock;
   let sandbox;
-  let fakeRenderer;
-
-  const fixtures = {
-    getElementById(width, height, x, y) {
-      const obj = {
-        x: x || 800,
-        y: y || 300,
-        width: width || 300,
-        height: height || 250,
-      };
-
-      return {
-        ...obj,
-        getBoundingClientRect: () => {
-          return {
-            width: obj.width,
-            height: obj.height,
-            left: obj.x,
-            top: obj.y,
-            right: obj.x + obj.width,
-            bottom: obj.y + obj.height
-          };
-        }
-      };
-    }
-  };
-
-  // safeFrame implementation
-  const $sf = {
-    ext: {
-      geom: function() {}
-    }
-  };
 
   beforeEach(() => {
     window.ADAGIO = {};
@@ -109,7 +77,6 @@ describe('Adagio bid adapter', () => {
     window.ADAGIO.pbjsAdUnits = [];
     window.ADAGIO.queue = [];
     window.ADAGIO.versions = {};
-    window.ADAGIO.versions.adagioBidderAdapter = VERSION;
     window.ADAGIO.pageviewId = 'dda61753-4059-4f75-b0bf-3f60bd2c4d9a';
 
     utilsMock = sinon.mock(utils);
@@ -120,7 +87,7 @@ describe('Adagio bid adapter', () => {
 
   afterEach(() => {
     window.ADAGIO = undefined;
-    $$PREBID_GLOBAL$$.bidderSettings = {};
+    getGlobal().bidderSettings = {};
 
     utilsMock.restore();
 
@@ -150,7 +117,7 @@ describe('Adagio bid adapter', () => {
         return utils.deepAccess(config, key);
       });
 
-      setExtraParam(bid, 'pagetype')
+      setExtraParam(bid, 'pagetype');
       expect(bid.params.pagetype).to.equal('article');
 
       setExtraParam(bid, 'category');
@@ -162,10 +129,10 @@ describe('Adagio bid adapter', () => {
       sandbox.stub(config, 'getConfig').withArgs('adagio').returns({
         pagetype: 'ignore-me'
       });
-      setExtraParam(bid, 'pagetype')
+      setExtraParam(bid, 'pagetype');
       expect(bid.params.pagetype).to.equal('article');
     });
-  })
+  });
 
   describe('isBidRequestValid()', function() {
     it('should return true when required params have been found', function() {
@@ -175,7 +142,6 @@ describe('Adagio bid adapter', () => {
     });
 
     it('should compute organizationId and site params from global BidderSettings config', function() {
-      sandbox.stub(_internal, 'getRefererInfo').returns({ reachedTop: true });
       sandbox.stub(config, 'getConfig').withArgs('adagio').returns({
         siteId: '1000:SITE-NAME'
       });
@@ -185,7 +151,7 @@ describe('Adagio bid adapter', () => {
       }).build();
 
       expect(spec.isBidRequestValid(bid)).to.equal(true);
-    })
+    });
 
     it('should return false if bid.params is missing', function() {
       sandbox.spy(utils, 'logWarn');
@@ -196,12 +162,14 @@ describe('Adagio bid adapter', () => {
     });
 
     it('should use adUnit code for adUnitElementId and placement params', function() {
-      const bid01 = new BidRequestBuilder({ params: {
-        organizationId: '1000',
-        site: 'site-name',
-        useAdUnitCodeAsPlacement: true,
-        useAdUnitCodeAsAdUnitElementId: true
-      }}).build();
+      const bid01 = new BidRequestBuilder({
+        params: {
+          organizationId: '1000',
+          site: 'site-name',
+          useAdUnitCodeAsPlacement: true,
+          useAdUnitCodeAsAdUnitElementId: true
+        }
+      }).build();
 
       expect(spec.isBidRequestValid(bid01)).to.equal(true);
       expect(bid01.params.adUnitElementId).to.equal('adunit-code');
@@ -209,20 +177,26 @@ describe('Adagio bid adapter', () => {
     });
 
     it('should return false when a required param is missing', function() {
-      const bid01 = new BidRequestBuilder({ params: {
-        organizationId: '1000',
-        placement: 'PAVE_ATF'
-      }}).build();
+      const bid01 = new BidRequestBuilder({
+        params: {
+          organizationId: '1000',
+          placement: 'PAVE_ATF'
+        }
+      }).build();
 
-      const bid02 = new BidRequestBuilder({ params: {
-        organizationId: '1000',
-        site: 'SITE-NAME'
-      }}).build();
+      const bid02 = new BidRequestBuilder({
+        params: {
+          organizationId: '1000',
+          site: 'SITE-NAME'
+        }
+      }).build();
 
-      const bid03 = new BidRequestBuilder({ params: {
-        placement: 'PAVE_ATF',
-        site: 'SITE-NAME'
-      }}).build();
+      const bid03 = new BidRequestBuilder({
+        params: {
+          placement: 'PAVE_ATF',
+          site: 'SITE-NAME'
+        }
+      }).build();
 
       sandbox.stub(config, 'getConfig').withArgs('adagio').returns({
         siteId: '1000'
@@ -282,19 +256,89 @@ describe('Adagio bid adapter', () => {
       const bidderRequest = new BidderRequestBuilder().build();
 
       const requests = spec.buildRequests([bid01], bidderRequest);
+      const expectedUrl = `${ENDPOINT}?orgid=1000&site=SITE-NAME`;
 
       expect(requests).to.have.lengthOf(1);
       expect(requests[0].method).to.equal('POST');
-      expect(requests[0].url).to.equal(ENDPOINT);
-      expect(requests[0].options.contentType).to.eq('text/plain');
+      expect(requests[0].url).to.equal(expectedUrl);
       expect(requests[0].data).to.have.all.keys(expectedDataKeys);
     });
 
+    it('should append the orgid and site params to the request url', function() {
+      const bid01 = new BidRequestBuilder().withParams({
+        organizationId: '1000',
+        site: 'my-site'
+      }).build();
+      const bidderRequest = new BidderRequestBuilder().build();
+
+      const requests = spec.buildRequests([bid01], bidderRequest);
+
+      expect(requests).to.have.lengthOf(1);
+      expect(requests[0].url).to.equal(`${ENDPOINT}?orgid=1000&site=my-site`);
+    });
+
+    it('should use the matching site param for each organizationId group in the request url', function() {
+      const bid01 = new BidRequestBuilder().withParams({
+        organizationId: '1000',
+        site: 'site-a'
+      }).build();
+      const bid02 = new BidRequestBuilder().withParams({
+        organizationId: '1000',
+        site: 'site-a'
+      }).build();
+      const bid03 = new BidRequestBuilder().withParams({
+        organizationId: '1002',
+        site: 'site-b'
+      }).build();
+      const bidderRequest = new BidderRequestBuilder().build();
+
+      const requests = spec.buildRequests([bid01, bid02, bid03], bidderRequest);
+
+      expect(requests).to.have.lengthOf(2);
+      expect(requests[0].url).to.equal(`${ENDPOINT}?orgid=1000&site=site-a`);
+      expect(requests[1].url).to.equal(`${ENDPOINT}?orgid=1002&site=site-b`);
+    });
+
+    it('should repeat the site param for each distinct site value of a single organizationId', function() {
+      const bid01 = new BidRequestBuilder().withParams({
+        organizationId: '1000',
+        site: 'site-a'
+      }).build();
+      const bid02 = new BidRequestBuilder().withParams({
+        organizationId: '1000',
+        site: 'site-b'
+      }).build();
+      // Duplicate site is deduplicated.
+      const bid03 = new BidRequestBuilder().withParams({
+        organizationId: '1000',
+        site: 'site-a'
+      }).build();
+      const bidderRequest = new BidderRequestBuilder().build();
+
+      const requests = spec.buildRequests([bid01, bid02, bid03], bidderRequest);
+
+      expect(requests).to.have.lengthOf(1);
+      expect(requests[0].data.adUnits).to.have.lengthOf(3);
+      expect(requests[0].url).to.equal(`${ENDPOINT}?orgid=1000&site=site-a&site=site-b`);
+    });
+
+    it('should url-encode the site param', function() {
+      const bid01 = new BidRequestBuilder().withParams({
+        organizationId: '1000',
+        site: 'My Site & Promo'
+      }).build();
+      const bidderRequest = new BidderRequestBuilder().build();
+
+      const requests = spec.buildRequests([bid01], bidderRequest);
+
+      expect(requests[0].url).to.equal(`${ENDPOINT}?orgid=1000&site=My%20Site%20%26%20Promo`);
+    });
+
     it('should use a custom generated auctionId from ortb2.site.ext.data.adg_rtd.uid when available', function() {
-      const expectedAuctionId = '373bcda7-9794-4f1c-be2c-0d223d11d579'
+      const expectedAuctionId = '373bcda7-9794-4f1c-be2c-0d223d11d579';
 
       const bid01 = new BidRequestBuilder().withParams().build();
-      let ortb = {
+      const ortb = {
         ortb2: {
           site: {
             ext: {
@@ -306,7 +350,7 @@ describe('Adagio bid adapter', () => {
             }
           }
         }
-      }
+      };
       const bidderRequest = new BidderRequestBuilder(ortb).build();
 
       const requests = spec.buildRequests([bid01], bidderRequest);
@@ -315,7 +359,7 @@ describe('Adagio bid adapter', () => {
     });
 
     it('should use a custom generated auctionId when ortb2.site.ext.data.adg_rtd.uid is absent and remove transactionId', function() {
-      const expectedAuctionId = '373bcda7-9794-4f1c-be2c-0d223d11d579'
+      const expectedAuctionId = '373bcda7-9794-4f1c-be2c-0d223d11d579';
       sandbox.stub(utils, 'generateUUID').returns(expectedAuctionId);
 
       const bid01 = new BidRequestBuilder().withParams().build();
@@ -422,7 +466,9 @@ describe('Adagio bid adapter', () => {
                     dom_loading: '111111111',
                   }
                 }
-              }}}
+              }
+            }
+          }
         },
         ortb2Imp: {
           ext: {
@@ -433,7 +479,7 @@ describe('Adagio bid adapter', () => {
             }
           }
         }
-      }
+      };
       const rtdEnrichments = {
         ortb2: {
           site: {
@@ -449,7 +495,7 @@ describe('Adagio bid adapter', () => {
             }
           }
         }
-      }
+      };
 
       it('should add features and data to the request if exists', function() {
         const bid01 = new BidRequestBuilder(adUnitRtdEnrichments).withParams().build();
@@ -471,7 +517,7 @@ describe('Adagio bid adapter', () => {
           dom_loading: '111111111',
           adunit_position: '1x1',
           print_number: '1'
-        })
+        });
       });
 
       it('should add an only "print_number" in features object if ortb2 is not properly defined', function() {
@@ -558,52 +604,54 @@ describe('Adagio bid adapter', () => {
         });
       });
 
-      it('Update mediaTypes.video with OpenRTB options. Validate and sanitize whitelisted OpenRTB', function() {
-        sandbox.spy(utils, 'logWarn');
-        const bid01 = new BidRequestBuilder({
-          adUnitCode: 'adunit-code-01',
-          mediaTypes: {
-            banner: { sizes: [[300, 250]] },
+      if (FEATURES.VIDEO) {
+        it('Update mediaTypes.video with OpenRTB options. Validate and sanitize whitelisted OpenRTB', function() {
+          sandbox.spy(utils, 'logWarn');
+          const bid01 = new BidRequestBuilder({
+            adUnitCode: 'adunit-code-01',
+            mediaTypes: {
+              banner: { sizes: [[300, 250]] },
+              video: {
+                context: 'outstream',
+                playerSize: [[300, 250]],
+                mimes: ['video/mp4'],
+                api: 'val', // will be removed because invalid
+                playbackmethod: ['val'], // will be removed because invalid
+              }
+            },
+          }).withParams({
+            // options in video, will overide
             video: {
-              context: 'outstream',
-              playerSize: [[300, 250]],
-              mimes: ['video/mp4'],
-              api: 'val', // will be removed because invalid
-              playbackmethod: ['val'], // will be removed because invalid
+              skip: 1,
+              skipafter: 4,
+              minduration: 10,
+              maxduration: 30,
+              plcmt: 4,
+              protocols: [8]
             }
-          },
-        }).withParams({
-          // options in video, will overide
-          video: {
+          }).build();
+
+          const bidderRequest = new BidderRequestBuilder().build();
+          const expected = {
+            context: 'outstream',
+            playerSize: [[300, 250]],
+            playerName: 'adagio',
+            mimes: ['video/mp4'],
             skip: 1,
             skipafter: 4,
             minduration: 10,
             maxduration: 30,
             plcmt: 4,
-            protocols: [8]
-          }
-        }).build();
+            protocols: [8],
+            w: 300,
+            h: 250
+          };
 
-        const bidderRequest = new BidderRequestBuilder().build();
-        const expected = {
-          context: 'outstream',
-          playerSize: [[300, 250]],
-          playerName: 'adagio',
-          mimes: ['video/mp4'],
-          skip: 1,
-          skipafter: 4,
-          minduration: 10,
-          maxduration: 30,
-          plcmt: 4,
-          protocols: [8],
-          w: 300,
-          h: 250
-        };
-
-        const requests = spec.buildRequests([bid01], bidderRequest);
-        expect(requests).to.have.lengthOf(1);
-        expect(requests[0].data.adUnits[0].mediaTypes.video).to.deep.equal(expected);
-      });
+          const requests = spec.buildRequests([bid01], bidderRequest);
+          expect(requests).to.have.lengthOf(1);
+          expect(requests[0].data.adUnits[0].mediaTypes.video).to.deep.equal(expected);
+        });
+      }
     });
 
     describe('with sChain', function() {
@@ -618,12 +666,13 @@ describe('Adagio bid adapter', () => {
       };
 
       it('should add the schain if available at bidder level', function() {
-        const bid01 = new BidRequestBuilder({ schain }).withParams().build();
+        const bid01 = new BidRequestBuilder({ ortb2: { source: { ext: { schain } } } }).withParams().build();
         const bidderRequest = new BidderRequestBuilder().build();
 
         const requests = spec.buildRequests([bid01], bidderRequest);
 
         expect(requests[0].data).to.have.all.keys(expectedDataKeys);
+        expect(requests[0].data.schain).to.exist;
         expect(requests[0].data.schain).to.deep.equal(schain);
       });
 
@@ -746,14 +795,24 @@ describe('Adagio bid adapter', () => {
 
       it('should send the Coppa "required" flag set to "1" in the request', function () {
         const bidderRequest = new BidderRequestBuilder().build();
+        bidderRequest.ortb2 = { regs: { coppa: 1 } };
 
         sandbox.stub(config, 'getConfig')
-          .withArgs('userSync').returns({ syncEnabled: true })
-          .withArgs('coppa').returns(true);
+          .withArgs('userSync').returns({ syncEnabled: true });
 
         const requests = spec.buildRequests([bid01], bidderRequest);
 
         expect(requests[0].data.regs.coppa.required).to.equal(1);
+      });
+
+      it('should honor a request-level COPPA override set to 0', function () {
+        const bidderRequest = new BidderRequestBuilder().build();
+        bidderRequest.ortb2 = { regs: { coppa: 0 } };
+        sandbox.stub(coppaDataHandler, 'getCoppa').returns(true);
+
+        const requests = spec.buildRequests([bid01], bidderRequest);
+
+        expect(requests[0].data.regs.coppa.required).to.equal(0);
       });
     });
 
@@ -886,16 +945,16 @@ describe('Adagio bid adapter', () => {
         const bidderRequest = new BidderRequestBuilder().build();
 
         // delete the computed `sizes` prop as we are based on mediaTypes only.
-        delete bid01.sizes
+        delete bid01.sizes;
 
         bid01.getFloor = () => {
-          return { floor: 1, currency: 'USD' }
-        }
+          return { floor: 1, currency: 'USD' };
+        };
         const requests = spec.buildRequests([bid01], bidderRequest);
 
         expect(requests[0].data.adUnits[0].mediaTypes.banner.sizes.length).to.equal(2);
-        expect(requests[0].data.adUnits[0].mediaTypes.banner.bannerSizes[0]).to.deep.equal({size: [300, 250], floor: 1});
-        expect(requests[0].data.adUnits[0].mediaTypes.banner.bannerSizes[1]).to.deep.equal({size: [300, 600], floor: 1});
+        expect(requests[0].data.adUnits[0].mediaTypes.banner.bannerSizes[0]).to.deep.equal({ size: [300, 250], floor: 1 });
+        expect(requests[0].data.adUnits[0].mediaTypes.banner.bannerSizes[1]).to.deep.equal({ size: [300, 600], floor: 1 });
         expect(requests[0].data.adUnits[0].mediaTypes.video.floor).to.equal(1);
       });
 
@@ -913,8 +972,8 @@ describe('Adagio bid adapter', () => {
         }).withParams().build();
         const bidderRequest = new BidderRequestBuilder().build();
         bid01.getFloor = () => {
-          return { floor: 1, currency: 'USD' }
-        }
+          return { floor: 1, currency: 'USD' };
+        };
         const requests = spec.buildRequests([bid01], bidderRequest);
 
         expect(requests[0].data.adUnits[0].mediaTypes.video.floor).to.equal(1);
@@ -932,8 +991,8 @@ describe('Adagio bid adapter', () => {
         }).withParams().build();
         const bidderRequest = new BidderRequestBuilder().build();
         bid01.getFloor = () => {
-          return { floor: NaN, currency: 'USD', mt: 'video' }
-        }
+          return { floor: NaN, currency: 'USD', mt: 'video' };
+        };
         const requests = spec.buildRequests([bid01], bidderRequest);
 
         expect(requests[0].data.adUnits[0].mediaTypes.video.floor).to.be.undefined;
@@ -999,7 +1058,8 @@ describe('Adagio bid adapter', () => {
         const bid01 = new BidRequestBuilder().withParams().build();
         bid01.ortb2Imp = {
           ext: {
-            data: { pbadslot: gpid }
+            data: {},
+            gpid,
           }
         };
         const bidderRequest = new BidderRequestBuilder().build();
@@ -1018,7 +1078,7 @@ describe('Adagio bid adapter', () => {
             domain: 'domain.com',
             dsaparams: [1, 2]
           }]
-        }
+        };
 
         const bid01 = new BidRequestBuilder().withParams().build();
 
@@ -1041,11 +1101,113 @@ describe('Adagio bid adapter', () => {
         const requests = spec.buildRequests([bid01], bidderRequest);
         expect(requests[0].data.regs.dsa).to.be.undefined;
       });
-    })
+    });
+
+    describe('with ORTB2', function() {
+      it('should add ortb2 device data to the request', function() {
+        const ortb2 = {
+          device: {
+            w: 980,
+            h: 1720,
+            dnt: 0,
+            ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/125.0.6422.80 Mobile/15E148 Safari/604.1',
+            language: 'en',
+            devicetype: 1,
+            make: 'Apple',
+            model: 'iPhone 12 Pro Max',
+            os: 'iOS',
+            osv: '17.4',
+            ext: { fiftyonedegrees_deviceId: '17595-133085-133468-18092' },
+          },
+        };
+
+        const bid01 = new BidRequestBuilder().withParams().build();
+        const bidderRequest = new BidderRequestBuilder({ ortb2 }).build();
+        const requests = spec.buildRequests([bid01], bidderRequest);
+
+        const expectedData = {
+          ...ortb2.device,
+          language: navigator[navigator.language ? 'language' : 'userLanguage'],
+          js: 1,
+          geo: {},
+          userAgent: navigator.userAgent,
+        };
+
+        expect(requests[0].data.device).to.deep.equal(expectedData);
+      });
+    });
+
+    describe('with `rwdd` and `instl` signals', function() {
+      const tests = [
+        {
+          n: 'Should set signals in bidRequest if value is 1',
+          ortb2Imp: {
+            rwdd: 1,
+            instl: '1'
+          },
+          expected: {
+            rwdd: 1,
+            instl: 1
+          }
+        },
+        {
+          n: 'Should not set signals in bidRequest if value is 0',
+          ortb2Imp: {
+            rwdd: 0,
+            instl: '0'
+          },
+          expected: {
+            rwdd: undefined,
+            instl: undefined
+          }
+        },
+        {
+          n: 'Should not set if rwdd and instl are missformated',
+          ortb2Imp: {
+            rwdd: 'a',
+            ext: { instl: 1 }
+          },
+          expected: {
+            rwdd: undefined,
+            instl: undefined
+          }
+        },
+        {
+          n: 'Should not set rwdd and instl in bidRequest if undefined',
+          ortb2Imp: {},
+          expected: {
+            rwdd: undefined,
+            instl: undefined
+          }
+        }
+      ];
+
+      tests.forEach((t) => {
+        it(t.n, function() {
+          const bid01 = new BidRequestBuilder().withParams().build();
+          bid01.ortb2Imp = t.ortb2Imp;
+          const bidderRequest = new BidderRequestBuilder().build();
+          const requests = spec.buildRequests([bid01], bidderRequest);
+          const expected = t.expected;
+          expect(requests[0].data.adUnits[0].rwdd).to.equal(expected.rwdd);
+          expect(requests[0].data.adUnits[0].instl).to.equal(expected.instl);
+        });
+      });
+    });
+
+    describe('with endpoint compression', function() {
+      it('should always use the endpoint compression option', function() {
+        const bid01 = new BidRequestBuilder().withParams().build();
+        const bidderRequest = new BidderRequestBuilder().build();
+        const requests = spec.buildRequests([bid01], bidderRequest);
+        expect(requests[0].options).to.exist;
+        expect(requests[0].options.endpointCompression).to.equal(true);
+      });
+    });
   });
 
   describe('interpretResponse()', function() {
-    let serverResponse = {
+    const serverResponse = {
       body: {
         data: {
           pred: 1
@@ -1071,7 +1233,7 @@ describe('Adagio bid adapter', () => {
       }
     };
 
-    let bidRequest = {
+    const bidRequest = {
       data: {
         adUnits: [{
           bidder: 'adagio',
@@ -1115,7 +1277,7 @@ describe('Adagio bid adapter', () => {
     });
 
     it('should handle properly a correct bid response', function() {
-      let expectedResponse = [{
+      const expectedResponse = [{
         ad: '<div style="background-color:red; height:250px; width:300px"></div>',
         cpm: 1,
         creativeId: 'creativeId',
@@ -1148,7 +1310,7 @@ describe('Adagio bid adapter', () => {
       const altServerResponse = utils.deepClone(serverResponse);
       delete altServerResponse.body.bids[0].meta;
 
-      let expectedResponse = [{
+      const expectedResponse = [{
         ad: '<div style="background-color:red; height:250px; width:300px"></div>',
         cpm: 1,
         creativeId: 'creativeId',
@@ -1176,7 +1338,7 @@ describe('Adagio bid adapter', () => {
     it('should populate ADAGIO queue with ssp-data', function() {
       sandbox.stub(Date, 'now').returns(12345);
       sandbox.stub(_internal, 'hasRtd').returns(true);
-      const spy = sandbox.spy(_internal.getAdagioNs().queue, 'push')
+      const spy = sandbox.spy(_internal.getAdagioNs().queue, 'push');
 
       spec.interpretResponse(serverResponse, bidRequest);
 
@@ -1189,7 +1351,7 @@ describe('Adagio bid adapter', () => {
 
     it('should properly try-catch an exception and return an empty array', function() {
       sandbox.stub(_internal, 'hasRtd').returns(true);
-      sandbox.stub(_internal, 'getAdagioNs').returns({ queue: () => { throw new Error('test') } });
+      sandbox.stub(_internal, 'getAdagioNs').returns({ queue: () => { throw new Error('test'); } });
       const spy = sandbox.spy(utils, 'logError');
       expect(spec.interpretResponse(serverResponse, bidRequest)).to.be.an('array').length(0);
       expect(spy.calledOnce).to.be.true;
@@ -1219,7 +1381,7 @@ describe('Adagio bid adapter', () => {
         expect(bidResponse.renderer.loaded).to.not.be.ok;
         expect(bidResponse.width).to.equal(300);
         expect(bidResponse.height).to.equal(250);
-        expect(bidResponse.vastUrl).to.match(/^data:text\/xml;/)
+        expect(bidResponse.vastUrl).to.match(/^data:text\/xml;/);
       });
 
       it('should execute Blue Billywig VAST Renderer bootstrap if defined', function() {
@@ -1228,7 +1390,7 @@ describe('Adagio bid adapter', () => {
         };
 
         const bidResponse = spec.interpretResponse(serverResponseWithOutstream, bidRequestWithOutstream)[0];
-        executeRenderer(bidResponse.renderer, bidResponse)
+        executeRenderer(bidResponse.renderer, bidResponse);
         sinon.assert.calledOnce(window.bluebillywig.renderers[0].bootstrap);
 
         delete window.bluebillywig;
@@ -1241,27 +1403,27 @@ describe('Adagio bid adapter', () => {
         localServerResponseWithOutstream.body.bids[0].mediaType = 'video';
 
         const bidResponse = spec.interpretResponse(localServerResponseWithOutstream, bidRequestWithOutstream)[0];
-        executeRenderer(bidResponse.renderer, bidResponse)
+        executeRenderer(bidResponse.renderer, bidResponse);
 
         utilsMock.verify();
-      })
+      });
 
       it('should logError if Blue Billywig API is not defined', function() {
         utilsMock.expects('logError').withExactArgs('Adagio: no BlueBillywig renderers found!').once();
 
         const bidResponse = spec.interpretResponse(serverResponseWithOutstream, bidRequestWithOutstream)[0];
-        executeRenderer(bidResponse.renderer, bidResponse)
+        executeRenderer(bidResponse.renderer, bidResponse);
 
         utilsMock.verify();
       });
 
       it('should logError if correct renderer is not defined', function() {
-        window.bluebillywig = { renderers: [ { _id: 'adagio-another_renderer' } ] };
+        window.bluebillywig = { renderers: [{ _id: 'adagio-another_renderer' }] };
 
         utilsMock.expects('logError').withExactArgs('Adagio: couldn\'t find a renderer with ID adagio-renderer').once();
 
         const bidResponse = spec.interpretResponse(serverResponseWithOutstream, bidRequestWithOutstream)[0];
-        executeRenderer(bidResponse.renderer, bidResponse)
+        executeRenderer(bidResponse.renderer, bidResponse);
 
         delete window.bluebillywig;
         utilsMock.verify();
@@ -1269,7 +1431,7 @@ describe('Adagio bid adapter', () => {
     });
 
     describe('Response with native add', function() {
-      const serverResponseWithNative = utils.deepClone(serverResponse)
+      const serverResponseWithNative = utils.deepClone(serverResponse);
       serverResponseWithNative.body.bids[0].mediaType = 'native';
       serverResponseWithNative.body.bids[0].admNative = {
         ver: '1.2',
@@ -1348,10 +1510,8 @@ describe('Adagio bid adapter', () => {
         ]
       };
 
-      const bidRequestNative = utils.deepClone(bidRequest)
+      const bidRequestNative = utils.deepClone(bidRequest);
       bidRequestNative.nativeParams = {
-        sendTargetingKeys: false,
-
         clickUrl: {
           required: true,
         },
@@ -1380,7 +1540,7 @@ describe('Adagio bid adapter', () => {
 
       it('Should ignore native parsing due to missing raw admNative property', () => {
         const alternateServerResponse = utils.deepClone(serverResponseWithNative);
-        delete alternateServerResponse.body.bids[0].admNative
+        delete alternateServerResponse.body.bids[0].admNative;
         const r = spec.interpretResponse(alternateServerResponse, bidRequestNative);
         expect(r[0].mediaType).to.equal(NATIVE);
         expect(r[0].native).not.ok;
@@ -1426,7 +1586,7 @@ describe('Adagio bid adapter', () => {
             adagio_bvw: 'test'
           },
           privacyLink: 'http://www.myprivacyurl.url'
-        }
+        };
         expect(r[0].mediaType).to.equal(NATIVE);
         expect(r[0].native).ok;
         expect(r[0].native).to.deep.equal(expected);
@@ -1439,14 +1599,14 @@ describe('Adagio bid adapter', () => {
             event: 1,
             method: 2,
             url: 'https://eventrack.local/impression-2'
-          },)
+          },);
         const r = spec.interpretResponse(serverResponseWithNativeCopy, bidRequestNative);
         const expected = '<script async src=\"https://eventrack.local/impression\"></script>\n<script async src=\"https://eventrack.local/impression-2\"></script>';
         expect(r[0].native.javascriptTrackers).to.equal(expected);
       });
     });
 
-    describe('Response with DSA', function() {
+    it('should pass DSA through to bid meta', function() {
       const dsaResponseObj = {
         'behalf': 'Advertiser',
         'paid': 'Advertiser',
@@ -1461,8 +1621,8 @@ describe('Adagio bid adapter', () => {
       serverResponseWithDsa.body.bids[0].meta.dsa = dsaResponseObj;
 
       const bidResponse = spec.interpretResponse(serverResponseWithDsa, bidRequest)[0];
-      expect(bidResponse.meta.dsa).to.to.deep.equals(dsaResponseObj);
-    })
+      expect(bidResponse.meta.dsa).to.deep.equal(dsaResponseObj);
+    });
   });
 
   describe('getUserSyncs()', function() {
@@ -1480,7 +1640,7 @@ describe('Adagio bid adapter', () => {
         }
       }];
 
-      let result = spec.getUserSyncs(syncOptions, serverResponses);
+      const result = spec.getUserSyncs(syncOptions, serverResponses);
 
       expect(result[0].type).to.equal('iframe');
       expect(result[0].url).contain('setuid');
@@ -1497,6 +1657,24 @@ describe('Adagio bid adapter', () => {
   });
 
   describe('site information using refererDetection or window.top', function() {
+    it('should read the referrer from bidderRequest.refererInfo, not from the document', function() {
+      const bidderRequest = new BidderRequestBuilder({
+        refererInfo: {
+          numIframes: 0,
+          reachedTop: true,
+          topmostLocation: 'https://video-publisher.example/watch/123',
+          page: 'https://video-publisher.example/watch/123',
+          domain: 'video-publisher.example',
+          ref: 'https://video-referrer.example/search?q=clip'
+        }
+      }).build();
+
+      const site = _internal.getSite(bidderRequest);
+      expect(site.page).to.equal('https://video-publisher.example/watch/123');
+      expect(site.domain).to.equal('video-publisher.example');
+      expect(site.referrer).to.equal('https://video-referrer.example/search?q=clip');
+    });
+
     it('should returns domain, page and window.referrer in a window.top context', function() {
       const bidderRequest = new BidderRequestBuilder({
         refererInfo: {
@@ -1519,11 +1697,6 @@ describe('Adagio bid adapter', () => {
 
     it('should returns domain and page in a cross-domain w/ top domain reached context', function() {
       sandbox.stub(utils, 'canAccessWindowTop').returns(false);
-      sandbox.stub(utils, 'getWindowSelf').returns({
-        document: {
-          referrer: 'https://google.com'
-        }
-      });
 
       const info = {
         numIframes: 0,
@@ -1537,7 +1710,7 @@ describe('Adagio bid adapter', () => {
         ],
         canonicalUrl: '',
         domain: 'level.io',
-        ref: null,
+        ref: 'https://google.com',
       };
 
       const bidderRequest = new BidderRequestBuilder({
@@ -1574,11 +1747,26 @@ describe('Adagio bid adapter', () => {
         refererInfo: info
       }).build();
 
-      const s = _internal.getSite(bidderRequest)
-      expect(s.domain).equal('example.com')
-      expect(s.page).equal('http://example.com/iframe1.html')
-      expect(s.referrer).match(/^https?:\/\/.+/);
-      expect(s.top).equal(false)
+      const s = _internal.getSite(bidderRequest);
+      expect(s.domain).equal('example.com');
+      expect(s.page).equal('http://example.com/iframe1.html');
+      expect(s.referrer).equal('');
+      expect(s.top).equal(false);
+    });
+
+    it('should not send a referrer when refererInfo has none', function() {
+      const bidderRequest = new BidderRequestBuilder({
+        refererInfo: {
+          numIframes: 1,
+          reachedTop: true,
+          topmostLocation: 'https://video-publisher.example/',
+          page: 'https://video-publisher.example/',
+          domain: 'video-publisher.example',
+          ref: null
+        }
+      }).build();
+
+      expect(_internal.getSite(bidderRequest).referrer).to.equal('');
     });
   });
 });

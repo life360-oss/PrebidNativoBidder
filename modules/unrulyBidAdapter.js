@@ -1,27 +1,44 @@
-import { deepAccess, logError } from '../src/utils.js';
-import {Renderer} from '../src/Renderer.js'
-import {registerBidder} from '../src/adapters/bidderFactory.js'
-import {VIDEO, BANNER} from '../src/mediaTypes.js'
+import { deepAccess, logError, getParentWindow } from '../src/utils.js';
+import { Renderer } from '../src/Renderer.js';
+import { registerBidder } from '../src/adapters/bidderFactory.js';
+import { VIDEO, BANNER } from '../src/mediaTypes.js';
+
+/**
+ * @typedef {import('../src/adapters/bidderFactory.js').BidRequest} BidRequest
+ * @typedef {import('./unrulyBidAdapter.d.ts').UnrulyBidderParams} UnrulyBidderParams
+ * @typedef {BidRequest & {params: UnrulyBidderParams}} UnrulyBidRequest
+ */
 
 function configureUniversalTag(exchangeRenderer, requestId) {
   if (!exchangeRenderer.config) throw new Error('UnrulyBidAdapter: Missing renderer config.');
   if (!exchangeRenderer.config.siteId) throw new Error('UnrulyBidAdapter: Missing renderer siteId.');
 
-  parent.window.unruly = parent.window.unruly || {};
-  parent.window.unruly['native'] = parent.window.unruly['native'] || {};
-  parent.window.unruly['native'].siteId = parent.window.unruly['native'].siteId || exchangeRenderer.config.siteId;
-  parent.window.unruly['native'].adSlotId = requestId;
-  parent.window.unruly['native'].supplyMode = 'prebid';
+  getParentWindow(window).unruly = getParentWindow(window).unruly || {};
+  getParentWindow(window).unruly['native'] = getParentWindow(window).unruly['native'] || {};
+  getParentWindow(window).unruly['native'].siteId = getParentWindow(window).unruly['native'].siteId || exchangeRenderer.config.siteId;
+  getParentWindow(window).unruly['native'].adSlotId = requestId;
+  getParentWindow(window).unruly['native'].supplyMode = 'prebid';
 }
 
 function configureRendererQueue() {
-  parent.window.unruly['native'].prebid = parent.window.unruly['native'].prebid || {};
-  parent.window.unruly['native'].prebid.uq = parent.window.unruly['native'].prebid.uq || [];
+  getParentWindow(window).unruly['native'].prebid = getParentWindow(window).unruly['native'].prebid || {};
+  getParentWindow(window).unruly['native'].prebid.uq = getParentWindow(window).unruly['native'].prebid.uq || [];
 }
 
 function notifyRenderer(bidResponseBid) {
-  parent.window.unruly['native'].prebid.uq.push(['render', bidResponseBid]);
+  getParentWindow(window).unruly['native'].prebid.uq.push(['render', bidResponseBid]);
 }
+
+const UNRULY_RENDERER_HOST_PATTERN = /(^|\.)unrulymedia\.com$/;
+
+const isValidRendererUrl = (url) => {
+  try {
+    const parsedUrl = new URL(url);
+    return parsedUrl.protocol === 'https:' && UNRULY_RENDERER_HOST_PATTERN.test(parsedUrl.hostname);
+  } catch (e) {
+    return false;
+  }
+};
 
 const addBidFloorInfo = (validBid) => {
   Object.keys(validBid.mediaTypes).forEach((key) => {
@@ -31,7 +48,7 @@ const addBidFloorInfo = (validBid) => {
         currency: 'USD',
         mediaType: key,
         size: '*'
-      }).floor || 0;
+      })?.floor || 0;
     } else {
       floor = validBid.params.floor || 0;
     }
@@ -41,10 +58,10 @@ const addBidFloorInfo = (validBid) => {
 };
 
 const RemoveDuplicateSizes = (validBid) => {
-  let bannerMediaType = deepAccess(validBid, 'mediaTypes.banner');
+  const bannerMediaType = deepAccess(validBid, 'mediaTypes.banner');
   if (bannerMediaType) {
-    let seenSizes = {};
-    let newSizesArray = [];
+    const seenSizes = {};
+    const newSizesArray = [];
     bannerMediaType.sizes.forEach((size) => {
       if (!seenSizes[size.toString()]) {
         seenSizes[size.toString()] = true;
@@ -56,30 +73,23 @@ const RemoveDuplicateSizes = (validBid) => {
   }
 };
 
-const ConfigureProtectedAudience = (validBid, protectedAudienceEnabled) => {
-  if (!protectedAudienceEnabled && validBid.ortb2Imp && validBid.ortb2Imp.ext) {
-    delete validBid.ortb2Imp.ext.ae;
-  }
-}
-
 const getRequests = (conf, validBidRequests, bidderRequest) => {
-  const {bids, bidderRequestId, bidderCode, ...bidderRequestData} = bidderRequest;
+  const { bids, bidderRequestId, bidderCode, ...bidderRequestData } = bidderRequest;
   const invalidBidsCount = bidderRequest.bids.length - validBidRequests.length;
-  let requestBySiteId = {};
+  const requestBySiteId = {};
 
   validBidRequests.forEach((validBid) => {
     const currSiteId = validBid.params.siteId;
     addBidFloorInfo(validBid);
     RemoveDuplicateSizes(validBid);
-    ConfigureProtectedAudience(validBid, conf.protectedAudienceEnabled);
     requestBySiteId[currSiteId] = requestBySiteId[currSiteId] || [];
     requestBySiteId[currSiteId].push(validBid);
   });
 
-  let request = [];
+  const request = [];
 
   Object.keys(requestBySiteId).forEach((key) => {
-    let data = {
+    const data = {
       bidderRequest: Object.assign({},
         {
           bids: requestBySiteId[key],
@@ -90,23 +100,23 @@ const getRequests = (conf, validBidRequests, bidderRequest) => {
       )
     };
 
-    request.push(Object.assign({}, {data, ...conf}));
+    request.push(Object.assign({}, { data, ...conf }));
   });
 
   return request;
 };
 
 const handleBidResponseByMediaType = (bids) => {
-  let bidResponses = [];
+  const bidResponses = [];
 
   bids.forEach((bid) => {
     let parsedBidResponse;
-    let bidMediaType = deepAccess(bid, 'meta.mediaType');
+    const bidMediaType = deepAccess(bid, 'meta.mediaType');
     if (bidMediaType && bidMediaType.toLowerCase() === 'banner') {
       bid.mediaType = BANNER;
       parsedBidResponse = handleBannerBid(bid);
     } else if (bidMediaType && bidMediaType.toLowerCase() === 'video') {
-      let context = deepAccess(bid, 'meta.videoContext');
+      const context = deepAccess(bid, 'meta.videoContext');
       bid.mediaType = VIDEO;
       if (context === 'instream') {
         parsedBidResponse = handleInStreamBid(bid);
@@ -153,6 +163,10 @@ const handleOutStreamBid = (bid) => {
     logError(new Error('UnrulyBidAdapter: Missing renderer siteId.'));
     return;
   }
+  if (!isValidRendererUrl(deepAccess(bid, 'ext.renderer.url'))) {
+    logError(new Error('UnrulyBidAdapter: Invalid renderer URL.'));
+    return;
+  }
 
   const exchangeRenderer = deepAccess(bid, 'ext.renderer');
 
@@ -171,7 +185,7 @@ const handleOutStreamBid = (bid) => {
   );
 
   rendererInstance.setRender(() => {
-    notifyRenderer(rendererConfig)
+    notifyRenderer(rendererConfig);
   });
 
   bid.renderer = bid.renderer || rendererInstance;
@@ -208,9 +222,13 @@ export const adapter = {
   code: 'unruly',
   supportedMediaTypes: [VIDEO, BANNER],
   gvlid: 36,
+  /**
+   * @param {UnrulyBidRequest} bid
+   * @return {boolean}
+   */
   isBidRequestValid: function (bid) {
-    let siteId = deepAccess(bid, 'params.siteId');
-    let isBidValid = siteId && isMediaTypesValid(bid);
+    const siteId = deepAccess(bid, 'params.siteId');
+    const isBidValid = siteId && isMediaTypesValid(bid);
     return !!isBidValid;
   },
 
@@ -223,46 +241,18 @@ export const adapter = {
     return getRequests({
       'url': endPoint,
       'method': 'POST',
-      'options': {
-        'contentType': 'application/json'
-      },
-      'protectedAudienceEnabled': bidderRequest.paapi?.enabled
     }, validBidRequests, bidderRequest);
   },
 
   interpretResponse: function (serverResponse) {
-    if (!(serverResponse && serverResponse.body && (serverResponse.body.auctionConfigs || serverResponse.body.bids))) {
+    if (!(serverResponse && serverResponse.body && serverResponse.body.bids)) {
       return [];
     }
 
     const serverResponseBody = serverResponse.body;
-    let bids = [];
-    let fledgeAuctionConfigs = null;
-    if (serverResponseBody.bids.length) {
-      bids = handleBidResponseByMediaType(serverResponseBody.bids);
-    }
+    const bids = handleBidResponseByMediaType(serverResponseBody.bids);
 
-    if (serverResponseBody.auctionConfigs) {
-      let auctionConfigs = serverResponseBody.auctionConfigs;
-      let bidIdList = Object.keys(auctionConfigs);
-      if (bidIdList.length) {
-        bidIdList.forEach((bidId) => {
-          fledgeAuctionConfigs = [{
-            'bidId': bidId,
-            'config': auctionConfigs[bidId]
-          }];
-        })
-      }
-    }
-
-    if (!fledgeAuctionConfigs) {
-      return bids;
-    }
-
-    return {
-      bids,
-      paapi: fledgeAuctionConfigs
-    };
+    return bids;
   }
 };
 

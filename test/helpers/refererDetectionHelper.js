@@ -1,3 +1,4 @@
+/* eslint-disable prebid/no-window-top -- fake window trees */
 /**
  * Build a walkable linked list of window-like objects for testing.
  *
@@ -32,9 +33,9 @@ export function buildWindowTree(urls, topReferrer = null, canonicalUrl = null, a
   const topOrigin = getOrigin(urls[0]);
 
   const windowList = urls.map((url, index) => {
-    const thisOrigin = getOrigin(url),
-      sameOriginAsPrevious = index === 0 ? true : (getOrigin(urls[index - 1]) === thisOrigin),
-      sameOriginAsTop = thisOrigin === topOrigin;
+    const thisOrigin = getOrigin(url);
+    const sameOriginAsPrevious = index === 0 ? true : (getOrigin(urls[index - 1]) === thisOrigin);
+    const sameOriginAsTop = thisOrigin === topOrigin;
 
     const win = {
       location: {
@@ -67,7 +68,7 @@ export function buildWindowTree(urls, topReferrer = null, canonicalUrl = null, a
     }
     win.top = sameOriginAsTop ? topWindow : inaccessibles[0];
 
-    const inWin = {parent: inaccessibles[inaccessibles.length - 1], top: inaccessibles[0]};
+    const inWin = { parent: inaccessibles[inaccessibles.length - 1], top: inaccessibles[0] };
     if (index === 0) {
       inWin.top = inWin;
     }

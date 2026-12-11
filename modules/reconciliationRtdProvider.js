@@ -16,10 +16,10 @@
  * @property {?boolean} allowAccess
  */
 
-import {submodule} from '../src/hook.js';
-import {ajaxBuilder} from '../src/ajax.js';
-import {generateUUID, isGptPubadsDefined, logError, timestamp} from '../src/utils.js';
-import {find} from '../src/polyfill.js';
+import { submodule } from '../src/hook.js';
+import { ajaxBuilder } from '../src/ajax.js';
+import { generateUUID, isGptPubadsDefined, logError, timestamp, getParentWindow, getWindowTop } from '../src/utils.js';
+import { getSlotTargeting } from '../src/utils/gptTargeting.js';
 
 /**
  * @typedef {import('../modules/rtdModule/index.js').RtdSubmodule} RtdSubmodule
@@ -28,7 +28,7 @@ import {find} from '../src/polyfill.js';
 /** @type {Object} */
 const MessageType = {
   IMPRESSION_REQUEST: 'rsdk:impression:req',
-  IMPRESSION_RESPONSE: 'rsdk:impression:res',
+  IMPRESSION_RESPONSE: 'rsdk:impression:res'
 };
 /** @type {ModuleParams} */
 const DEFAULT_PARAMS = {
@@ -45,7 +45,7 @@ let _moduleParams = {};
  * @param {Event} e
  */
 function handleAdMessage(e) {
-  let data = {};
+  let data;
   let adUnitId = '';
   let adDeliveryId = '';
 
@@ -60,13 +60,13 @@ function handleAdMessage(e) {
       // 1. Find the last iframed window before window.top where the tracker was injected
       // (the tracker could be injected in nested iframes)
       const adWin = getTopIFrameWin(e.source);
-      if (adWin && adWin !== window.top) {
+      if (adWin && adWin !== getWindowTop()) {
         // 2. Find the GPT slot for the iframed window
         const adSlot = getSlotByWin(adWin);
         // 3. Get AdUnit IDs for the selected slot
         if (adSlot) {
           adUnitId = adSlot.getAdUnitPath();
-          adDeliveryId = adSlot.getTargeting('RSDK_ADID');
+          adDeliveryId = getSlotTargeting(adSlot, 'RSDK_ADID');
           adDeliveryId = adDeliveryId.length
             ? adDeliveryId[0]
             : `${timestamp()}-${generateUUID()}`;
@@ -85,7 +85,7 @@ function handleAdMessage(e) {
     track.trackPost(_moduleParams.impressionUrl, args);
 
     // Send response back to the Advertiser tag
-    let response = {
+    const response = {
       type: MessageType.IMPRESSION_RESPONSE,
       id: data.id,
       args: Object.assign(
@@ -126,8 +126,8 @@ export function getTopIFrameWin(win, topWin) {
   }
 
   try {
-    while (win.parent !== topWin) {
-      win = win.parent;
+    while (getParentWindow(win) !== topWin) {
+      win = getParentWindow(win);
     }
     return win;
   } catch (e) {
@@ -153,12 +153,9 @@ function getSlotByCode(code) {
   if (!slots || !slots.length) {
     return null;
   }
-  return (
-    find(
-      slots,
-      (s) => s.getSlotElementId() === code || s.getAdUnitPath() === code
-    ) || null
-  );
+  return slots.find(
+    (s) => s.getSlotElementId() === code || s.getAdUnitPath() === code
+  ) || null;
 }
 
 /**
@@ -174,11 +171,11 @@ export function getSlotByWin(win) {
   }
 
   return (
-    find(slots, (s) => {
-      let slotElement = document.getElementById(s.getSlotElementId());
+    slots.find((s) => {
+      const slotElement = document.getElementById(s.getSlotElementId());
 
       if (slotElement) {
-        let slotIframe = slotElement.querySelector('iframe');
+        const slotIframe = slotElement.querySelector('iframe');
 
         if (slotIframe && slotIframe.contentWindow === win) {
           return true;
@@ -232,7 +229,7 @@ export const track = {
       }
     );
   }
-}
+};
 
 /**
  * Set custom targetings for provided adUnits

@@ -1,11 +1,11 @@
-import adxpremiumAnalyticsAdapter from 'modules/adxpremiumAnalyticsAdapter.js';
-import { testSend } from 'modules/adxpremiumAnalyticsAdapter.js';
+import adxpremiumAnalyticsAdapter, { testSend } from 'modules/adxpremiumAnalyticsAdapter.js';
+
 import { expect } from 'chai';
 import adapterManager from 'src/adapterManager.js';
 import { server } from 'test/mocks/xhr.js';
 import { EVENTS } from 'src/constants.js';
 
-let events = require('src/events');
+const events = require('src/events');
 
 describe('AdxPremium analytics adapter', function () {
   beforeEach(function () {
@@ -17,12 +17,12 @@ describe('AdxPremium analytics adapter', function () {
   });
 
   describe('track', function () {
-    let initOptions = {
+    const initOptions = {
       pubId: 123,
       sid: 's2'
     };
 
-    let auctionInit = {
+    const auctionInit = {
       'auctionId': 'c4f0cce0-264c-483a-b2f4-8ac2248a896b',
       'timestamp': 1589707613899,
       'auctionStatus': 'inProgress',
@@ -143,7 +143,7 @@ describe('AdxPremium analytics adapter', function () {
     };
 
     // requests & responses
-    let bidRequest = {
+    const bidRequest = {
       'bidderCode': 'luponmedia',
       'auctionId': 'c4f0cce0-264c-483a-b2f4-8ac2248a896b',
       'bidderRequestId': '18c49b05a23645',
@@ -232,11 +232,10 @@ describe('AdxPremium analytics adapter', function () {
       'start': 1589707613908
     };
 
-    let bidResponse = {
+    const bidResponse = {
       'bidderCode': 'luponmedia',
       'width': 300,
       'height': 250,
-      'statusMessage': 'Bid available',
       'adId': '3b40e0da8968f5',
       'requestId': '284f8e1469246a',
       'mediaType': 'banner',
@@ -273,13 +272,20 @@ describe('AdxPremium analytics adapter', function () {
       }
     };
 
+    // Expected payloads depend on the browser under test (desktop Safari versus real iOS Safari).
+    const userAgent = navigator.userAgent;
+    const tablet = /ipad|android 3\.0|xoom|sch-i800|playbook|tablet|kindle/i.test(userAgent);
+    const mobile = /iphone|ipod|android|blackberry|opera|mini|windows\sce|palm|smartphone|iemobile/i.test(userAgent);
+    const expectedDeviceType = tablet ? 'tablet' : mobile ? 'mobile' : 'desktop';
+
     // what we expect after general auction
 
     let expectedAfterBidData = JSON.parse(atob('eyJwdWJsaXNoZXJfaWQiOjEyMywiYXVjdGlvbl9pZCI6ImM0ZjBjY2UwLTI2NGMtNDgzYS1iMmY0LThhYzIyNDhhODk2YiIsInJlZmVyZXIiOiJodHRwczovL3Rlc3QuY29tL2FydGljbGUvMTc2MDY3Iiwic2NyZWVuX3Jlc29sdXRpb24iOiIxNDQweDkwMCIsImRldmljZV90eXBlIjoiZGVza3RvcCIsImdlbyI6bnVsbCwiZXZlbnRzIjpbeyJ0eXBlIjoiVElNRU9VVCIsImJpZGRlcl9jb2RlIjoibHVwb25tZWRpYSIsImV2ZW50X3RpbWVzdGFtcCI6MTU4OTcwNzYxMzkwOCwiYmlkX2dwdF9jb2RlcyI6eyJkaXYtZ3B0LWFkLTE1MzMxNTUxOTM3ODAtMiI6W1szMDAsMjUwXV0sImRpdi1ncHQtYWQtMTUzMzE1NTE5Mzc4MC0zIjpbWzMwMCwyNTBdXX19XX0='));
     expectedAfterBidData['screen_resolution'] = window.screen.width + 'x' + window.screen.height;
+    expectedAfterBidData['device_type'] = expectedDeviceType;
     expectedAfterBidData = btoa(JSON.stringify(expectedAfterBidData));
 
-    let expectedAfterBid = {
+    const expectedAfterBid = {
       'query': 'mutation {createEvent(input: {event: {eventData: "' + expectedAfterBidData + '"}}) {event {createTime } } }'
     };
 
@@ -287,14 +293,15 @@ describe('AdxPremium analytics adapter', function () {
 
     let expectedAfterTimeoutData = JSON.parse(atob('eyJwdWJsaXNoZXJfaWQiOjEyMywiYXVjdGlvbl9pZCI6ImM0ZjBjY2UwLTI2NGMtNDgzYS1iMmY0LThhYzIyNDhhODk2YiIsInJlZmVyZXIiOiJodHRwczovL3Rlc3QuY29tL2FydGljbGUvMTc2MDY3Iiwic2NyZWVuX3Jlc29sdXRpb24iOiIxNDQweDkwMCIsImRldmljZV90eXBlIjoiZGVza3RvcCIsImdlbyI6bnVsbCwiZXZlbnRzIjpbeyJ0eXBlIjoiVElNRU9VVCIsImJpZGRlcl9jb2RlIjoibHVwb25tZWRpYSIsImV2ZW50X3RpbWVzdGFtcCI6MTU4OTcwNzYxMzkwOCwiYmlkX2dwdF9jb2RlcyI6eyJkaXYtZ3B0LWFkLTE1MzMxNTUxOTM3ODAtMiI6W1szMDAsMjUwXV0sImRpdi1ncHQtYWQtMTUzMzE1NTE5Mzc4MC0zIjpbWzMwMCwyNTBdXX19XX0='));
     expectedAfterTimeoutData['screen_resolution'] = window.screen.width + 'x' + window.screen.height;
+    expectedAfterTimeoutData['device_type'] = expectedDeviceType;
     expectedAfterTimeoutData = btoa(JSON.stringify(expectedAfterTimeoutData));
 
-    let expectedAfterTimeout = {
+    const expectedAfterTimeout = {
       'query': 'mutation {createEvent(input: {event: {eventData: "' + expectedAfterTimeoutData + '"}}) {event {createTime } } }'
     };
 
     // lets simulate that some bidders timeout
-    let bidTimeoutArgsV1 = [
+    const bidTimeoutArgsV1 = [
       {
         'bidId': '284f8e1469246b',
         'bidder': 'luponmedia',
@@ -304,11 +311,10 @@ describe('AdxPremium analytics adapter', function () {
     ];
 
     // now simulate some WIN and RENDERING
-    let wonRequest = {
+    const wonRequest = {
       'bidderCode': 'luponmedia',
       'width': 300,
       'height': 250,
-      'statusMessage': 'Bid available',
       'adId': '3b40e0da8968f5',
       'requestId': '284f8e1469246a',
       'mediaType': 'banner',
@@ -354,9 +360,10 @@ describe('AdxPremium analytics adapter', function () {
 
     let wonExpectData = JSON.parse(atob('eyJwdWJsaXNoZXJfaWQiOjEyMywiYXVjdGlvbl9pZCI6ImM0ZjBjY2UwLTI2NGMtNDgzYS1iMmY0LThhYzIyNDhhODk2YiIsInJlZmVyZXIiOiJodHRwczovL3Rlc3QuY29tL2FydGljbGUvMTc2MDY3Iiwic2NyZWVuX3Jlc29sdXRpb24iOiIxNDQweDkwMCIsImRldmljZV90eXBlIjoiZGVza3RvcCIsImdlbyI6bnVsbCwiZXZlbnRzIjpbeyJ0eXBlIjoiVElNRU9VVCIsImJpZGRlcl9jb2RlIjoibHVwb25tZWRpYSIsImV2ZW50X3RpbWVzdGFtcCI6MTU4OTcwNzYxMzkwOCwiYmlkX2dwdF9jb2RlcyI6eyJkaXYtZ3B0LWFkLTE1MzMxNTUxOTM3ODAtMiI6W1szMDAsMjUwXV0sImRpdi1ncHQtYWQtMTUzMzE1NTE5Mzc4MC0zIjpbWzMwMCwyNTBdXX19LHsidHlwZSI6IlJFU1BPTlNFIiwiYmlkZGVyX2NvZGUiOiJsdXBvbm1lZGlhIiwiZXZlbnRfdGltZXN0YW1wIjoxNTg5NzA3NjE1MTg4LCJzaXplIjoiMzAweDI1MCIsImdwdF9jb2RlIjoiZGl2LWdwdC1hZC0xNTMzMTU1MTkzNzgwLTIiLCJjdXJyZW5jeSI6IlVTRCIsImNyZWF0aXZlX2lkIjoiNDQzODAxMDEwIiwidGltZV90b19yZXNwb25kIjoxMjgwLCJjcG0iOjAuNDMsImlzX3dpbm5pbmciOmZhbHNlfV19'));
     wonExpectData['screen_resolution'] = window.screen.width + 'x' + window.screen.height;
+    wonExpectData['device_type'] = expectedDeviceType;
     wonExpectData = btoa(JSON.stringify(wonExpectData));
 
-    let wonExpect = {
+    const wonExpect = {
       'query': 'mutation {createEvent(input: {event: {eventData: "' + wonExpectData + '"}}) {event {createTime } } }'
     };
 
@@ -396,7 +403,7 @@ describe('AdxPremium analytics adapter', function () {
 
       expect(server.requests.length).to.equal(2);
 
-      let realAfterBid = JSON.parse(server.requests[0].requestBody);
+      const realAfterBid = JSON.parse(server.requests[0].requestBody);
 
       expect(realAfterBid).to.deep.equal(expectedAfterBid);
 
@@ -407,7 +414,7 @@ describe('AdxPremium analytics adapter', function () {
       events.emit(EVENTS.BID_WON, wonRequest);
 
       expect(server.requests.length).to.equal(3);
-      let winEventData = JSON.parse(server.requests[1].requestBody);
+      const winEventData = JSON.parse(server.requests[1].requestBody);
 
       expect(winEventData).to.deep.equal(wonExpect);
     });

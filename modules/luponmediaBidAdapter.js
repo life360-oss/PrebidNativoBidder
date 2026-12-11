@@ -1,567 +1,277 @@
-import {
-  _each,
-  deepAccess,
-  deepSetValue,
-  generateUUID,
-  isArray,
-  isEmpty,
-  isFn,
-  logError,
-  logMessage,
-  logWarn,
-  parseSizesInput,
-  sizeTupleToRtbSize,
-  sizesToSizeTuples
-} from '../src/utils.js';
-import {registerBidder} from '../src/adapters/bidderFactory.js';
-import {config} from '../src/config.js';
-import {BANNER} from '../src/mediaTypes.js';
+import { deepSetValue, formatQS, isStr, logWarn, replaceAuctionPrice } from '../src/utils.js';
+import { registerBidder } from '../src/adapters/bidderFactory.js';
+import { BANNER, NATIVE, VIDEO } from '../src/mediaTypes.js';
+import { ortbConverter } from '../libraries/ortbConverter/converter.js';
+import { config } from '../src/config.js';
+import { Renderer } from '../src/Renderer.js';
+import { parseUntrustedJSON } from '../src/utils/untrustedJson.js';
+import { addEventTrackers } from '../libraries/pbsExtensions/processors/eventTrackers.js';
+import { getUserSyncParams } from '../libraries/userSyncUtils/userSyncUtils.js';
+
+/**
+ * @typedef {import('./luponmediaBidAdapter.d.ts').LuponmediaBidderParams} LuponmediaBidderParams
+ */
 
 const BIDDER_CODE = 'luponmedia';
-const ENDPOINT_URL = 'https://rtb.adxpremium.services/openrtb2/auction';
+const GVLID = 1132;
 
-const DIGITRUST_PROP_NAMES = {
-  PREBID_SERVER: {
-    id: 'id',
-    keyv: 'keyv'
-  }
-};
+const DEFAULT_HOST = 'https://api.imanego.com';
+const SYNC_HOST = 'https://sync.imanego.com';
+// Image syncs when the page allows no iframe: one image per partner slot (Prebid keeps 5 syncs per
+// bidder by default). The sync server answers a slot with nothing to sync with a 1x1 GIF that the
+// browser keeps for an hour, so synced browsers mostly do not reach it again.
+const PIXEL_SYNCS = 5;
+// OpenRTB 2.6 seatbid.bid[].mtype by bid type.
+const MTYPES = { banner: 1, video: 2, audio: 3, native: 4 };
+const LOCAL_ENDPOINT = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
+// Video is outstream only. Outstream bids play in Prebid's outstream renderer unless the ad unit
+// brings its own.
+const OUTSTREAM = 'outstream';
+export const OUTSTREAM_RENDERER_URL = 'https://acdn.adnxs.com/video/outstream/ANOutstreamVideo.js';
+// Integration key issued by LuponMedia: lowercase parts separated by dots.
+const KEY_PATTERN = /^[a-z0-9][a-z0-9_-]{0,62}(\.[a-z0-9][a-z0-9_-]{0,62}){0,3}$/;
 
-var sizeMap = {
-  1: '468x60',
-  2: '728x90',
-  5: '120x90',
-  7: '125x125',
-  8: '120x600',
-  9: '160x600',
-  10: '300x600',
-  13: '200x200',
-  14: '250x250',
-  15: '300x250',
-  16: '336x280',
-  17: '240x400',
-  19: '300x100',
-  31: '980x120',
-  32: '250x360',
-  33: '180x500',
-  35: '980x150',
-  37: '468x400',
-  38: '930x180',
-  39: '750x100',
-  40: '750x200',
-  41: '750x300',
-  42: '2x4',
-  43: '320x50',
-  44: '300x50',
-  48: '300x300',
-  53: '1024x768',
-  54: '300x1050',
-  55: '970x90',
-  57: '970x250',
-  58: '1000x90',
-  59: '320x80',
-  60: '320x150',
-  61: '1000x1000',
-  64: '580x500',
-  65: '640x480',
-  66: '930x600',
-  67: '320x480',
-  68: '1800x1000',
-  72: '320x320',
-  73: '320x160',
-  78: '980x240',
-  79: '980x300',
-  80: '980x400',
-  83: '480x300',
-  85: '300x120',
-  90: '548x150',
-  94: '970x310',
-  95: '970x100',
-  96: '970x210',
-  101: '480x320',
-  102: '768x1024',
-  103: '480x280',
-  105: '250x800',
-  108: '320x240',
-  113: '1000x300',
-  117: '320x100',
-  125: '800x250',
-  126: '200x600',
-  144: '980x600',
-  145: '980x150',
-  152: '1000x250',
-  156: '640x320',
-  159: '320x250',
-  179: '250x600',
-  195: '600x300',
-  198: '640x360',
-  199: '640x200',
-  213: '1030x590',
-  214: '980x360',
-  221: '1x1',
-  229: '320x180',
-  230: '2000x1400',
-  232: '580x400',
-  234: '6x6',
-  251: '2x2',
-  256: '480x820',
-  257: '400x600',
-  258: '500x200',
-  259: '998x200',
-  264: '970x1000',
-  265: '1920x1080',
-  274: '1800x200',
-  278: '320x500',
-  282: '320x400',
-  288: '640x380',
-  548: '500x1000',
-  550: '980x480',
-  552: '300x200',
-  558: '640x640'
-};
+function serverOrigin() {
+  const devEndpoint = config.getConfig('luponmedia.devEndpoint');
+  return isStr(devEndpoint) && LOCAL_ENDPOINT.test(devEndpoint) ? devEndpoint : DEFAULT_HOST;
+}
 
-_each(sizeMap, (item, key) => sizeMap[item] = key);
+export const converter = ortbConverter({
+  context: {
+    netRevenue: true,
+    ttl: 300,
+    currency: 'USD',
+  },
+  imp(buildImp, bidRequest, context) {
+    const imp = buildImp(bidRequest, context);
+    if (imp.video && !isOutstream(bidRequest)) {
+      delete imp.video;
+    }
+    if (imp.native) {
+      imp.native.request = completeNativeRequest(imp.native.request);
+    }
+    deepSetValue(imp, 'ext.prebid.imanego.key', keyOf(bidRequest.params));
+    deepSetValue(imp, 'ext.prebid.adunitcode', bidRequest.adUnitCode);
+    return imp;
+  },
+  request(buildRequest, imps, bidderRequest, context) {
+    const request = buildRequest(imps, bidderRequest, context);
+    // request.id is the Prebid auctionId when the page shares it (enableTIDs); otherwise the
+    // converter's generated id stays.
+    if (bidderRequest.auctionId) {
+      request.id = bidderRequest.auctionId;
+    }
+    return request;
+  },
+  bidResponse(buildBidResponse, bid, context) {
+    // Prebid drops bids without mtype; take it from ext.prebid.type when it is missing.
+    if (!bid.mtype) {
+      bid.mtype = MTYPES[bid.ext?.prebid?.type] ?? MTYPES.banner;
+    }
+    if (bid.mtype === MTYPES.native) {
+      // Prebid needs the OpenRTB native response; it may arrive wrapped in {"native": ...}.
+      const ortb = nativeResponse(bid.adm);
+      if (!ortb) {
+        logWarn(`${BIDDER_CODE}: native bid without assets dropped`, bid.id);
+        return;
+      }
+      bid = { ...bid, adm: ortb };
+    }
+    // Prebid requires a creative id; not every partner sets crid.
+    if (!bid.crid) {
+      bid = { ...bid, crid: bid.id };
+    }
+    const bidResponse = buildBidResponse(bid, context);
+    if (bidResponse.mediaType === VIDEO) {
+      // The VAST is in adm; nurl is a win notice, not a VAST URL. Its trackers and media URLs get the
+      // price in their ${AUCTION_PRICE} macro: the renderer plays the VAST as it is.
+      delete bidResponse.vastUrl;
+      if (isStr(bidResponse.vastXml)) {
+        bidResponse.vastXml = replaceAuctionPrice(bidResponse.vastXml, bid.price);
+      }
+      if (!hasOwnRenderer(context.bidRequest)) {
+        bidResponse.renderer = outstreamRenderer(bidResponse);
+      }
+    }
+    // Bids are presented as luponmedia; the seat is kept in meta.
+    bidResponse.meta = { ...bidResponse.meta, seat: context.seatbid?.seat };
+    // A partner on the publisher's own account (it pays the publisher directly): meta.billing =
+    // 'publisher_account' and the account, so the page's analytics can keep it apart.
+    if (isStr(bid.ext?.imanego?.billing)) {
+      bidResponse.meta.billing = bid.ext.imanego.billing;
+      if (isStr(bid.ext.imanego.account)) {
+        bidResponse.meta.billingAccount = bid.ext.imanego.account;
+      }
+    }
+    // Win and billing notices are event trackers, which core fires once: the win event (or, for video
+    // and native, whose nurl is not markup, the nurl) when the bid wins, the partner's burl when the ad
+    // is billable. Core sends tracker URLs as they are, so the price goes into their ${AUCTION_PRICE}
+    // macro here, also in the partner's own trackers (ext.eventtrackers): a notice it repeats there is
+    // then recognized by addEventTrackers and sent once.
+    const withPrice = (url) => (isStr(url) ? replaceAuctionPrice(url, bid.price) : undefined);
+    const nurlIsNotice = bidResponse.mediaType === VIDEO || bidResponse.mediaType === NATIVE;
+    bidResponse.eventtrackers = (bidResponse.eventtrackers ?? []).map((tracker) =>
+      isStr(tracker?.url) ? { ...tracker, url: withPrice(tracker.url) } : tracker);
+    addEventTrackers(bidResponse, {
+      burl: withPrice(bid.burl),
+      ext: { prebid: { events: { win: withPrice(bid.ext?.prebid?.events?.win ?? (nurlIsNotice ? bid.nurl : undefined)) } } },
+    });
+    return bidResponse;
+  },
+});
 
 export const spec = {
   code: BIDDER_CODE,
-  supportedMediaTypes: [BANNER],
-  isBidRequestValid: function (bid) {
-    return !!(bid.params && bid.params.siteId && bid.params.keyId); // TODO: check for siteId and keyId
-  },
-  buildRequests: function (bidRequests, bidderRequest) {
-    const bRequest = {
-      method: 'POST',
-      url: ENDPOINT_URL,
-      data: null,
-      options: {},
-      bidderRequest
-    };
+  gvlid: GVLID,
+  supportedMediaTypes: [BANNER, VIDEO, NATIVE],
 
-    let currentImps = [];
-
-    for (let i = 0, len = bidRequests.length; i < len; i++) {
-      let newReq = newOrtbBidRequest(bidRequests[i], bidderRequest, currentImps);
-      currentImps = newReq.imp;
-      bRequest.data = JSON.stringify(newReq);
+  isBidRequestValid(bid) {
+    if (!keyOf(bid?.params)) {
+      logWarn(`${BIDDER_CODE}: params.key (integration key from LuponMedia) is missing or invalid`, bid?.params);
+      return false;
     }
-
-    return bRequest;
+    // Instream video is not sent; the ad unit is valid while another format remains.
+    if (bid.mediaTypes?.video && !bid.mediaTypes.banner && !bid.mediaTypes.native && !isOutstream(bid)) {
+      logWarn(`${BIDDER_CODE}: only outstream video is supported (mediaTypes.video.context: 'outstream')`, bid.adUnitCode);
+      return false;
+    }
+    return true;
   },
-  interpretResponse: (response, request) => {
-    const bidResponses = [];
-    var respCur = 'USD';
-    let parsedRequest = JSON.parse(request.data);
-    let parsedReferrer = parsedRequest.site && parsedRequest.site.ref ? parsedRequest.site.ref : '';
-    try {
-      if (response.body && response.body.seatbid && isArray(response.body.seatbid)) {
-        // Supporting multiple bid responses for same adSize
-        respCur = response.body.cur || respCur;
-        response.body.seatbid.forEach(seatbidder => {
-          seatbidder.bid &&
-            isArray(seatbidder.bid) &&
-            seatbidder.bid.forEach(bid => {
-              let newBid = {
-                requestId: bid.impid,
-                cpm: (parseFloat(bid.price) || 0).toFixed(2),
-                width: bid.w,
-                height: bid.h,
-                creativeId: bid.crid || bid.id,
-                dealId: bid.dealid,
-                currency: respCur,
-                netRevenue: false,
-                ttl: 300,
-                referrer: parsedReferrer,
-                ad: bid.adm
-              };
 
-              bidResponses.push(newBid);
-            });
-        });
+  // One request per key prefix (the key's first part).
+  buildRequests(bidRequests, bidderRequest) {
+    const groups = new Map();
+    bidRequests.forEach((bidRequest) => {
+      const client = keyOf(bidRequest.params).split('.')[0];
+      if (!groups.has(client)) {
+        groups.set(client, []);
       }
-    } catch (error) {
-      logError(error);
-    }
-    return bidResponses;
+      groups.get(client).push(bidRequest);
+    });
+
+    const origin = serverOrigin();
+    return Array.from(groups, ([client, bidRequests]) => ({
+      method: 'POST',
+      url: `${origin}/openrtb2/auction?key=${encodeURIComponent(client)}`,
+      data: converter.toORTB({ bidRequests, bidderRequest }),
+      options: { contentType: 'text/plain', withCredentials: true },
+    }));
   },
-  getUserSyncs: function (syncOptions, responses, gdprConsent, uspConsent) {
-    let allUserSyncs = [];
-    if (!hasSynced && (syncOptions.iframeEnabled || syncOptions.pixelEnabled)) {
-      responses.forEach(csResp => {
-        if (csResp.body && csResp.body.ext && csResp.body.ext.usersyncs) {
-          try {
-            let response = csResp.body.ext.usersyncs;
-            let bidders = response.bidder_status;
-            for (let synci in bidders) {
-              let thisSync = bidders[synci];
-              if (thisSync.no_cookie) {
-                let url = thisSync.usersync.url;
-                let type = thisSync.usersync.type;
 
-                if (!url) {
-                  logError(`No sync url for bidder luponmedia.`);
-                } else if ((type === 'image' || type === 'redirect') && syncOptions.pixelEnabled) {
-                  logMessage(`Invoking image pixel user sync for luponmedia`);
-                  allUserSyncs.push({type: 'image', url: url});
-                } else if (type == 'iframe' && syncOptions.iframeEnabled) {
-                  logMessage(`Invoking iframe user sync for luponmedia`);
-                  allUserSyncs.push({type: 'iframe', url: url});
-                } else {
-                  logError(`User sync type "${type}" not supported for luponmedia`);
-                }
-              }
-            }
-          } catch (e) {
-            logError(e);
-          }
-        }
-      });
-    } else {
-      logWarn('Luponmedia: Please enable iframe/pixel based user sync.');
+  interpretResponse(response, request) {
+    if (!response?.body) {
+      return [];
     }
+    // Several bids per ad unit are normal. Highest first, so Prebid's multibid module, which keeps
+    // the first maxBids it receives, keeps the best ones.
+    return converter.fromORTB({ response: response.body, request: request.data }).bids
+      .filter((bid) => bid.mediaType !== VIDEO || isStr(bid.vastXml))
+      .sort((a, b) => b.cpm - a.cpm);
+  },
 
+  getUserSyncs(syncOptions, serverResponses, gdprConsent, uspConsent, gppConsent) {
+    if (hasSynced || !(syncOptions.iframeEnabled || syncOptions.pixelEnabled)) {
+      return [];
+    }
     hasSynced = true;
-    return allUserSyncs;
-  }
+
+    const params = getUserSyncParams(gdprConsent, uspConsent, gppConsent);
+    Object.keys(params).forEach((key) => {
+      if (params[key] === undefined || params[key] === '') {
+        delete params[key];
+      }
+    });
+    const query = formatQS(params);
+
+    const devSync = config.getConfig('luponmedia.devSyncEndpoint');
+    const host = isStr(devSync) && LOCAL_ENDPOINT.test(devSync) ? devSync : SYNC_HOST;
+    // The sync page picks the partners and throttles itself.
+    if (syncOptions.iframeEnabled) {
+      return [{ type: 'iframe', url: query ? `${host}/sync?${query}` : `${host}/sync` }];
+    }
+    // Image n: the sync server redirects it to the n-th partner without a user id (1x1 GIF if none).
+    const syncs = [];
+    for (let n = 0; n < PIXEL_SYNCS; n++) {
+      syncs.push({ type: 'image', url: `${host}/px?n=${n}${query ? '&' + query : ''}` });
+    }
+    return syncs;
+  },
 };
 
-export function hasValidSupplyChainParams(schain) {
-  let isValid = false;
-  const requiredFields = ['asi', 'sid', 'hp'];
-  if (!schain.nodes) return isValid;
-  isValid = schain.nodes.reduce((status, node) => {
-    if (!status) return status;
-    return requiredFields.every(field => node[field]);
-  }, true);
-  if (!isValid) logError('LuponMedia: required schain params missing');
-  return isValid;
-}
-
-var hasSynced = false;
+// User sync runs once per page.
+let hasSynced = false;
 
 export function resetUserSync() {
   hasSynced = false;
 }
 
-export function masSizeOrdering(sizes) {
-  const MAS_SIZE_PRIORITY = [15, 2, 9];
+// Event trackers and placement type are required downstream; Prebid leaves them out of the native
+// request unless the ad unit sets them.
+function completeNativeRequest(request) {
+  try {
+    const req = JSON.parse(request);
+    req.plcmttype = req.plcmttype ?? 1; // in the feed
+    req.eventtrackers = req.eventtrackers ?? [{ event: 1, methods: [1] }]; // impression, image pixel
+    return JSON.stringify(req);
+  } catch (e) {
+    return request;
+  }
+}
 
-  return sizes.sort((first, second) => {
-    // sort by MAS_SIZE_PRIORITY priority order
-    const firstPriority = MAS_SIZE_PRIORITY.indexOf(first);
-    const secondPriority = MAS_SIZE_PRIORITY.indexOf(second);
-
-    if (firstPriority > -1 || secondPriority > -1) {
-      if (firstPriority === -1) {
-        return 1;
-      }
-      if (secondPriority === -1) {
-        return -1;
-      }
-      return firstPriority - secondPriority;
+function nativeResponse(adm) {
+  let ortb = adm;
+  if (isStr(adm)) {
+    try {
+      ortb = parseUntrustedJSON(adm);
+    } catch (e) {
+      return undefined;
     }
+  }
+  ortb = ortb?.native ?? ortb;
+  return Array.isArray(ortb?.assets) ? ortb : undefined;
+}
 
-    // and finally ascending order
-    return first - second;
+function isOutstream(bidRequest) {
+  return bidRequest?.mediaTypes?.video?.context === OUTSTREAM;
+}
+
+// A renderer set by the publisher (ad unit or mediaTypes.video) is used instead of the default one,
+// unless it is a backup only.
+function hasOwnRenderer(bidRequest) {
+  return [bidRequest?.renderer, bidRequest?.mediaTypes?.video?.renderer]
+    .some((renderer) => renderer && renderer.backupOnly !== true);
+}
+
+function outstreamRenderer(bid) {
+  const renderer = Renderer.install({
+    id: bid.requestId,
+    url: OUTSTREAM_RENDERER_URL,
+    adUnitCode: bid.adUnitCode,
+    loaded: false,
+  });
+  renderer.setRender(renderOutstream);
+  return renderer;
+}
+
+// renderOutstream plays the bid in the ad unit's div (its id is the ad unit code).
+function renderOutstream(bid) {
+  bid.renderer.push(() => {
+    window.ANOutstreamVideo.renderAd({
+      sizes: [bid.playerWidth, bid.playerHeight],
+      targetId: bid.adUnitCode,
+      adResponse: { content: bid.vastXml },
+      rendererOptions: bid.renderer.getConfig(),
+    });
   });
 }
 
-function newOrtbBidRequest(bidRequest, bidderRequest, currentImps) {
-  bidRequest.startTime = new Date().getTime();
-
-  const bannerParams = deepAccess(bidRequest, 'mediaTypes.banner');
-
-  let bannerSizes = [];
-
-  if (bannerParams && bannerParams.sizes) {
-    // get banner sizes in form [{ w: <int>, h: <int> }, ...]
-    const format = sizesToSizeTuples(bannerParams.sizes).map(sizeTupleToRtbSize);
-    bannerSizes = format;
+// keyOf returns the normalized integration key of the bid params, or undefined.
+function keyOf(params) {
+  if (!isStr(params?.key)) {
+    return undefined;
   }
-
-  const data = {
-    id: bidderRequest.bidderRequestId,
-    test: config.getConfig('debug') ? 1 : 0,
-    source: {
-      tid: bidderRequest.ortb2?.source?.tid,
-    },
-    tmax: bidderRequest.timeout,
-    imp: currentImps.concat([{
-      id: bidRequest.bidId,
-      secure: 1,
-      ext: {
-        [bidRequest.bidder]: bidRequest.params
-      },
-      banner: {
-        format: bannerSizes
-      }
-    }]),
-    ext: {
-      prebid: {
-        targeting: {
-          includewinners: true,
-          // includebidderkeys always false for openrtb
-          includebidderkeys: false
-        }
-      }
-    },
-    user: {
-    }
-  };
-
-  let bidFloor;
-  if (isFn(bidRequest.getFloor) && !config.getConfig('disableFloors')) {
-    let floorInfo;
-    try {
-      floorInfo = bidRequest.getFloor({
-        currency: 'USD',
-        mediaType: 'video',
-        size: parseSizes(bidRequest, 'video')
-      });
-    } catch (e) {
-      logError('LuponMedia: getFloor threw an error: ', e);
-    }
-    bidFloor = typeof floorInfo === 'object' && floorInfo.currency === 'USD' && !isNaN(parseInt(floorInfo.floor)) ? parseFloat(floorInfo.floor) : undefined;
-  } else {
-    bidFloor = parseFloat(deepAccess(bidRequest, 'params.floor'));
-  }
-  if (!isNaN(bidFloor)) {
-    data.imp[0].bidfloor = bidFloor;
-  }
-
-  appendSiteAppDevice(data, bidRequest, bidderRequest);
-
-  const digiTrust = _getDigiTrustQueryParams(bidRequest, 'PREBID_SERVER');
-  if (digiTrust) {
-    deepSetValue(data, 'user.ext.digitrust', digiTrust);
-  }
-
-  if (bidderRequest.gdprConsent) {
-    // note - gdprApplies & consentString may be undefined in certain use-cases for consentManagement module
-    let gdprApplies;
-    if (typeof bidderRequest.gdprConsent.gdprApplies === 'boolean') {
-      gdprApplies = bidderRequest.gdprConsent.gdprApplies ? 1 : 0;
-    }
-
-    deepSetValue(data, 'regs.ext.gdpr', gdprApplies);
-    deepSetValue(data, 'user.ext.consent', bidderRequest.gdprConsent.consentString);
-  }
-
-  if (bidderRequest.uspConsent) {
-    deepSetValue(data, 'regs.ext.us_privacy', bidderRequest.uspConsent);
-  }
-
-  // Set user uuid
-  deepSetValue(data, 'user.id', generateUUID());
-
-  // set crumbs
-  if (bidRequest.crumbs && bidRequest.crumbs.pubcid) {
-    deepSetValue(data, 'user.buyeruid', bidRequest.crumbs.pubcid);
-  } else {
-    deepSetValue(data, 'user.buyeruid', generateUUID());
-  }
-
-  if (bidRequest.userId && typeof bidRequest.userId === 'object' &&
-        (bidRequest.userId.tdid || bidRequest.userId.pubcid || bidRequest.userId.lipb || bidRequest.userId.idl_env)) {
-    deepSetValue(data, 'user.ext.eids', []);
-
-    if (bidRequest.userId.tdid) {
-      data.user.ext.eids.push({
-        source: 'adserver.org',
-        uids: [{
-          id: bidRequest.userId.tdid,
-          ext: {
-            rtiPartner: 'TDID'
-          }
-        }]
-      });
-    }
-
-    if (bidRequest.userId.pubcid) {
-      data.user.ext.eids.push({
-        source: 'pubcommon',
-        uids: [{
-          id: bidRequest.userId.pubcid,
-        }]
-      });
-    }
-
-    // support liveintent ID
-    if (bidRequest.userId.lipb && bidRequest.userId.lipb.lipbid) {
-      data.user.ext.eids.push({
-        source: 'liveintent.com',
-        uids: [{
-          id: bidRequest.userId.lipb.lipbid
-        }]
-      });
-
-      data.user.ext.tpid = {
-        source: 'liveintent.com',
-        uid: bidRequest.userId.lipb.lipbid
-      };
-
-      if (Array.isArray(bidRequest.userId.lipb.segments) && bidRequest.userId.lipb.segments.length) {
-        deepSetValue(data, 'rp.target.LIseg', bidRequest.userId.lipb.segments);
-      }
-    }
-
-    // support identityLink (aka LiveRamp)
-    if (bidRequest.userId.idl_env) {
-      data.user.ext.eids.push({
-        source: 'liveramp.com',
-        uids: [{
-          id: bidRequest.userId.idl_env
-        }]
-      });
-    }
-  }
-
-  if (config.getConfig('coppa') === true) {
-    deepSetValue(data, 'regs.coppa', 1);
-  }
-
-  if (bidRequest.schain && hasValidSupplyChainParams(bidRequest.schain)) {
-    deepSetValue(data, 'source.ext.schain', bidRequest.schain);
-  }
-
-  // TODO: getConfig('fpd.context') should not have worked even with legacy FPD support - 'fpd' gets translated
-  // into 'ortb2' by `setConfig`
-  // Unclear what the intent was here - maybe `const {context: siteData, user: userData} = getLegacyFpd(config.getConfig('ortb2'))` ?
-  // (with PB7 `config.getConfig('ortb2')` should be replaced by `bidderRequest.ortb2`)
-  const siteData = Object.assign({}, bidRequest.params.inventory, config.getConfig('fpd.context'));
-  const userData = Object.assign({}, bidRequest.params.visitor, config.getConfig('fpd.user'));
-
-  if (!isEmpty(siteData) || !isEmpty(userData)) {
-    const bidderData = {
-      bidders: [ bidderRequest.bidderCode ],
-      config: {
-        fpd: {}
-      }
-    };
-
-    if (!isEmpty(siteData)) {
-      bidderData.config.fpd.site = siteData;
-    }
-
-    if (!isEmpty(userData)) {
-      bidderData.config.fpd.user = userData;
-    }
-
-    deepSetValue(data, 'ext.prebid.bidderconfig.0', bidderData);
-  }
-
-  const pbAdSlot = deepAccess(bidRequest, 'ortb2Imp.ext.data.pbadslot');
-  if (typeof pbAdSlot === 'string' && pbAdSlot) {
-    deepSetValue(data.imp[0].ext, 'context.data.adslot', pbAdSlot);
-  }
-
-  return data;
-}
-
-function _getDigiTrustQueryParams(bidRequest = {}, endpointName) {
-  if (!endpointName || !DIGITRUST_PROP_NAMES[endpointName]) {
-    return null;
-  }
-  const propNames = DIGITRUST_PROP_NAMES[endpointName];
-
-  function getDigiTrustId() {
-    const bidRequestDigitrust = deepAccess(bidRequest, 'userId.digitrustid.data');
-    if (bidRequestDigitrust) {
-      return bidRequestDigitrust;
-    }
-
-    let digiTrustUser = (window.DigiTrust && (config.getConfig('digiTrustId') || window.DigiTrust.getUser({member: 'T9QSFKPDN9'})));
-    return (digiTrustUser && digiTrustUser.success && digiTrustUser.identity) || null;
-  }
-
-  let digiTrustId = getDigiTrustId();
-  // Verify there is an ID and this user has not opted out
-  if (!digiTrustId || (digiTrustId.privacy && digiTrustId.privacy.optout)) {
-    return null;
-  }
-
-  const digiTrustQueryParams = {
-    [propNames.id]: digiTrustId.id,
-    [propNames.keyv]: digiTrustId.keyv
-  };
-  if (propNames.pref) {
-    digiTrustQueryParams[propNames.pref] = 0;
-  }
-  return digiTrustQueryParams;
-}
-
-function _getPageUrl(bidRequest, bidderRequest) {
-  // TODO: do the fallbacks make sense here?
-  let pageUrl = bidderRequest.refererInfo.page;
-  if (bidRequest.params.referrer) {
-    pageUrl = bidRequest.params.referrer;
-  } else if (!pageUrl) {
-    pageUrl = bidderRequest.refererInfo.topmostLocation;
-  }
-  return bidRequest.params.secure ? pageUrl.replace(/^http:/i, 'https:') : pageUrl;
-}
-
-function appendSiteAppDevice(data, bidRequest, bidderRequest) {
-  if (!data) return;
-
-  // ORTB specifies app OR site
-  if (typeof config.getConfig('app') === 'object') {
-    data.app = config.getConfig('app');
-  } else {
-    data.site = {
-      page: _getPageUrl(bidRequest, bidderRequest)
-    }
-  }
-  if (typeof config.getConfig('device') === 'object') {
-    data.device = config.getConfig('device');
-  }
-}
-
-/**
- * @param sizes
- * @returns {*}
- */
-function mapSizes(sizes) {
-  return parseSizesInput(sizes)
-    // map sizes while excluding non-matches
-    .reduce((result, size) => {
-      let mappedSize = parseInt(sizeMap[size], 10);
-      if (mappedSize) {
-        result.push(mappedSize);
-      }
-      return result;
-    }, []);
-}
-
-function parseSizes(bid, mediaType) {
-  let params = bid.params;
-  if (mediaType === 'video') {
-    let size = [];
-    if (params.video && params.video.playerWidth && params.video.playerHeight) {
-      size = [
-        params.video.playerWidth,
-        params.video.playerHeight
-      ];
-    } else if (Array.isArray(deepAccess(bid, 'mediaTypes.video.playerSize')) && bid.mediaTypes.video.playerSize.length === 1) {
-      size = bid.mediaTypes.video.playerSize[0];
-    } else if (Array.isArray(bid.sizes) && bid.sizes.length > 0 && Array.isArray(bid.sizes[0]) && bid.sizes[0].length > 1) {
-      size = bid.sizes[0];
-    }
-    return size;
-  }
-
-  // Deprecated: temp legacy support
-  let sizes = [];
-  if (Array.isArray(params.sizes)) {
-    sizes = params.sizes;
-  } else if (typeof deepAccess(bid, 'mediaTypes.banner.sizes') !== 'undefined') {
-    sizes = mapSizes(bid.mediaTypes.banner.sizes);
-  } else if (Array.isArray(bid.sizes) && bid.sizes.length > 0) {
-    sizes = mapSizes(bid.sizes);
-  } else {
-    logWarn('LuponMedia: no sizes are setup or found');
-  }
-
-  return masSizeOrdering(sizes);
+  const key = params.key.trim().toLowerCase();
+  return KEY_PATTERN.test(key) ? key : undefined;
 }
 
 registerBidder(spec);

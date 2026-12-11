@@ -1,6 +1,9 @@
 import { BANNER, NATIVE } from '../src/mediaTypes.js';
-import {registerBidder} from '../src/adapters/bidderFactory.js';
+import { registerBidder } from '../src/adapters/bidderFactory.js';
 import { convertOrtbRequestToProprietaryNative } from '../src/native.js';
+import { getMeta, getPageDocument } from '../src/activities/pageDetail.js';
+import { activityParams } from '../src/activities/activityParams.js';
+import { MODULE_TYPE_BIDDER } from '../src/activities/modules.js';
 
 const BIDDER_CODE = 'my6sense';
 const END_POINT = 'https://hb.mynativeplatform.com/pub2/web/v1.15.0/hbwidget.json';
@@ -8,29 +11,17 @@ const END_POINT_METHOD = 'POST';
 
 // called first
 function isBidRequestValid(bid) {
-  return !(bid.bidder !== BIDDER_CODE || !bid.params || !bid.params.key);
+  return !(!bid.params || !bid.params.key);
 }
 
-function getUrl(url) {
-  // TODO: this should probably look at refererInfo
+function getUrl(bidderRequest, url) {
   if (!url) {
-    url = window.location.href;// "clean" url of current web page
+    // TODO: this probably means refererInfo.page
+    url = bidderRequest?.refererInfo?.frameLocation || '';
   }
-  var canonicalLink = null;
-  // first look for meta data with property "og:url"
-  var metaElements = document.getElementsByTagName('meta');
-  for (var i = 0; i < metaElements.length && !canonicalLink; i++) {
-    if (metaElements[i].getAttribute('property') == 'og:url') {
-      canonicalLink = metaElements[i].content;
-    }
-  }
-  if (!canonicalLink) {
-    var canonicalLinkContainer = document.querySelector("link[rel='canonical']");// html element containing the canonical link
-    if (canonicalLinkContainer) {
-      // get clean url from href of <link rel='canocial' .../>
-      canonicalLink = canonicalLinkContainer.href;
-    }
-  }
+  const doc = getPageDocument(activityParams(MODULE_TYPE_BIDDER, bidderRequest?.bidderCode || BIDDER_CODE));
+  // first look for meta data with property "og:url", then the canonical link
+  const canonicalLink = (doc && getMeta(doc, { property: 'og:url' })) || bidderRequest?.refererInfo?.canonicalUrl;
   url = canonicalLink || url;
   return encodeURIComponent(url).toString();
 }
@@ -42,9 +33,10 @@ function getUrl(url) {
  * example2: pageURL: 'www.my6sense.com', will return {value: 'www.my6sense.com', fromUser: true}
  * @param key
  * @param value
+ * @param bidderRequest
  * @returns {{value: *, fromUser: boolean}}
  */
-function fixRequestParamForServer(key, value) {
+function fixRequestParamForServer(key, value, bidderRequest) {
   function isEmptyValue(key, value) {
     return value === parametersMap[key].emptyValue;
   }
@@ -52,7 +44,7 @@ function fixRequestParamForServer(key, value) {
   const parametersMap = {
     'pageUrl': {
       emptyValue: '[PAGE_URL]',
-      defaultValue: getUrl()
+      defaultValue: getUrl(bidderRequest)
     },
     'displayWithinIframe': {
       emptyValue: '',
@@ -110,10 +102,10 @@ function buildGdprServerProperty(bidderRequest) {
   if (bidderRequest && 'gdprConsent' in bidderRequest) {
     gdprObj.gdpr_consent = bidderRequest.gdprConsent.consentString || null;
 
-    gdprObj.gdpr = gdprObj.gdpr === null && bidderRequest.gdprConsent.gdprApplies == true ? true : gdprObj.gdpr;
-    gdprObj.gdpr = gdprObj.gdpr === null && bidderRequest.gdprConsent.gdprApplies == false ? false : gdprObj.gdpr;
-    gdprObj.gdpr = gdprObj.gdpr === null && bidderRequest.gdprConsent.gdprApplies == 1 ? true : gdprObj.gdpr;
-    gdprObj.gdpr = gdprObj.gdpr === null && bidderRequest.gdprConsent.gdprApplies == 0 ? false : gdprObj.gdpr;
+    gdprObj.gdpr = gdprObj.gdpr === null && bidderRequest.gdprConsent.gdprApplies === true ? true : gdprObj.gdpr;
+    gdprObj.gdpr = gdprObj.gdpr === null && bidderRequest.gdprConsent.gdprApplies === false ? false : gdprObj.gdpr;
+    gdprObj.gdpr = gdprObj.gdpr === null && Number(bidderRequest.gdprConsent.gdprApplies) === 1 ? true : gdprObj.gdpr;
+    gdprObj.gdpr = gdprObj.gdpr === null && Number(bidderRequest.gdprConsent.gdprApplies) === 0 ? false : gdprObj.gdpr;
   }
 
   return gdprObj;
@@ -123,7 +115,7 @@ function buildRequests(validBidRequests, bidderRequest) {
   // convert Native ORTB definition to old-style prebid native definition
   validBidRequests = convertOrtbRequestToProprietaryNative(validBidRequests);
 
-  let requests = [];
+  const requests = [];
 
   if (validBidRequests && validBidRequests.length) {
     validBidRequests.forEach(bidRequest => {
@@ -132,7 +124,7 @@ function buildRequests(validBidRequests, bidderRequest) {
       let debug = false;
 
       if (bidRequest.params) {
-        for (let key in bidRequest.params) {
+        for (const key in bidRequest.params) {
           // loop over params and remove empty/untouched values
           if (bidRequest.params.hasOwnProperty(key)) {
             // if debug we update url string to get core debug version
@@ -142,7 +134,7 @@ function buildRequests(validBidRequests, bidderRequest) {
               continue;
             }
 
-            let fixedObj = fixRequestParamForServer(key, bidRequest.params[key]);
+            const fixedObj = fixRequestParamForServer(key, bidRequest.params[key], bidderRequest);
             bidRequest.params[key] = fixedObj.value;
 
             // if pageUrl is set by user we should update variable for query string param

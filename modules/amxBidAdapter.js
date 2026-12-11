@@ -2,7 +2,6 @@ import { registerBidder } from '../src/adapters/bidderFactory.js';
 import { BANNER, VIDEO } from '../src/mediaTypes.js';
 import {
   _each,
-  deepAccess,
   formatQS,
   getUniqueIdentifierStr,
   isArray,
@@ -15,6 +14,14 @@ import {
 import { config } from '../src/config.js';
 import { getStorageManager } from '../src/storageManager.js';
 import { fetch } from '../src/ajax.js';
+import { getGlobal } from '../src/prebidGlobal.js';
+
+import { getGlobalVarName } from '../src/buildOptions.js';
+import { coppaDataHandler } from '../src/consentHandler.js';
+
+/**
+ * @typedef {import('./amxBidAdapter.d.ts').AmxBidParams} AmxBidParams
+ */
 
 const BIDDER_CODE = 'amx';
 const storage = getStorageManager({ bidderCode: BIDDER_CODE });
@@ -28,7 +35,10 @@ const POST_TRACKING_ENDPOINT = TRACKING_BASE + 'e';
 const AMUID_KEY = '__amuidpb';
 
 function getLocation(request) {
-  return parseUrl(request.refererInfo?.topmostLocation || window.location.href);
+  // frameLocation is the frame's own location, which this used to read from window.location
+  const url = request.refererInfo?.topmostLocation || request.refererInfo?.frameLocation;
+  // never parse an empty URL: parseUrl would resolve it against the browser's location
+  return url ? parseUrl(url) : { href: '', host: '', hostname: '' };
 }
 
 function getTimeoutSize(timeoutData) {
@@ -41,8 +51,8 @@ function getTimeoutSize(timeoutData) {
 
 const largestSize = (sizes, mediaTypes) => {
   const allSizes = sizes
-    .concat(deepAccess(mediaTypes, `${BANNER}.sizes`, []) || [])
-    .concat(deepAccess(mediaTypes, `${VIDEO}.sizes`, []) || []);
+    .concat(mediaTypes?.[BANNER]?.sizes || [])
+    .concat(mediaTypes?.[VIDEO]?.sizes || []);
 
   return allSizes.sort((a, b) => b[0] * b[1] - a[0] * a[1])[0];
 };
@@ -132,7 +142,7 @@ function ensureFloor(floorValue) {
 
 function getFloor(bid) {
   if (!isFn(bid.getFloor)) {
-    return deepAccess(bid, 'params.floor', DEFAULT_MIN_FLOOR);
+    return bid?.params?.floor ?? DEFAULT_MIN_FLOOR;
   }
 
   try {
@@ -142,7 +152,7 @@ function getFloor(bid) {
       size: '*',
       bidRequest: bid,
     });
-    return floor.floor;
+    return floor?.floor;
   } catch (e) {
     logError('call to getFloor failed: ', e);
     return DEFAULT_MIN_FLOOR;
@@ -150,29 +160,30 @@ function getFloor(bid) {
 }
 
 function refInfo(bidderRequest, subKey, defaultValue) {
-  return deepAccess(bidderRequest, 'refererInfo.' + subKey, defaultValue);
+  const value = bidderRequest?.refererInfo?.[subKey];
+  return value === undefined ? defaultValue : value;
 }
 
 function convertRequest(bid) {
   const size = largestSize(bid.sizes, bid.mediaTypes) || [0, 0];
   const isVideoBid = bid.mediaType === VIDEO || VIDEO in bid.mediaTypes;
   const av = isVideoBid || size[1] > 100;
-  const tid = deepAccess(bid, 'params.tagId');
+  const tid = bid?.params?.tagId;
 
   const au =
     bid.params != null &&
-      typeof bid.params.adUnitId === 'string' &&
-      bid.params.adUnitId !== ''
+    typeof bid.params.adUnitId === 'string' &&
+    bid.params.adUnitId !== ''
       ? bid.params.adUnitId
       : bid.adUnitCode;
 
   const multiSizes = [
     bid.sizes,
-    deepAccess(bid, `mediaTypes.${BANNER}.sizes`, []) || [],
-    deepAccess(bid, `mediaTypes.${VIDEO}.sizes`, []) || [],
+    bid?.mediaTypes?.[BANNER]?.sizes || [],
+    bid?.mediaTypes?.[VIDEO]?.sizes || [],
   ];
 
-  const videoData = deepAccess(bid, `mediaTypes.${VIDEO}`, {}) || {};
+  const videoData = bid?.mediaTypes?.[VIDEO] || {};
 
   const params = {
     au,
@@ -183,7 +194,7 @@ function convertRequest(bid) {
     aw: size[0],
     ah: size[1],
     tf: 0,
-    sc: bid.schain || {},
+    sc: bid?.ortb2?.source?.ext?.schain || {},
     f: ensureFloor(getFloor(bid)),
     rtb: bid.ortb2Imp,
   };
@@ -248,7 +259,7 @@ function getSyncSettings() {
   const all = isSyncEnabled(syncConfig.filterSettings, 'all');
 
   if (all) {
-    settings.t = SYNC_IMAGE & SYNC_IFRAME;
+    settings.t = SYNC_IMAGE | SYNC_IFRAME;
     return settings;
   }
 
@@ -298,6 +309,14 @@ function buildReferrerInfo(bidderRequest) {
   };
 }
 
+const alternateCodesAllowed = (bidderSettings, currentBidder) =>
+  !!(
+    bidderSettings.amx ??
+    bidderSettings[currentBidder] ??
+    bidderSettings.standard ??
+    {}
+  ).allowAlternateBidderCodes;
+
 const isTrue = (boolValue) =>
   boolValue === true || boolValue === 1 || boolValue === 'true';
 
@@ -308,23 +327,23 @@ export const spec = {
 
   isBidRequestValid(bid) {
     return (
-      nullOrType(deepAccess(bid, 'params.endpoint', null), 'string') &&
-      nullOrType(deepAccess(bid, 'params.tagId', null), 'string')
+      nullOrType(bid?.params?.endpoint ?? null, 'string') &&
+      nullOrType(bid?.params?.tagId ?? null, 'string')
     );
   },
 
   buildRequests(bidRequests, bidderRequest) {
     const loc = getLocation(bidderRequest);
-    const tagId = deepAccess(bidRequests[0], 'params.tagId', null);
-    const testMode = deepAccess(bidRequests[0], 'params.testMode', 0);
+    const tagId = bidRequests[0]?.params?.tagId ?? null;
+    const testMode = bidRequests[0]?.params?.testMode ?? 0;
     const fbid =
       bidRequests[0] != null
         ? bidRequests[0]
         : {
-          bidderRequestsCount: 0,
-          bidderWinsCount: 0,
-          bidRequestsCount: 0,
-        };
+            bidderRequestsCount: 0,
+            bidderWinsCount: 0,
+            bidRequestsCount: 0
+          };
 
     const payload = {
       a: generateUUID(),
@@ -335,7 +354,7 @@ export const spec = {
       trc: fbid.bidRequestsCount || 0,
       tm: isTrue(testMode),
       V: '$prebid.version$',
-      vg: '$$PREBID_GLOBAL$$',
+      vg: getGlobalVarName(),
       i: testMode && tagId != null ? tagId : getID(loc),
       l: {},
       f: 0.01,
@@ -343,8 +362,8 @@ export const spec = {
       st: 'prebid',
       h: screen.height,
       w: screen.width,
-      gs: deepAccess(bidderRequest, 'gdprConsent.gdprApplies', ''),
-      gc: deepAccess(bidderRequest, 'gdprConsent.consentString', ''),
+      gs: bidderRequest?.gdprConsent?.gdprApplies ?? '',
+      gc: bidderRequest?.gdprConsent?.consentString ?? '',
       gpp: getGpp(bidderRequest),
       u: refInfo(bidderRequest, 'page', loc.href),
       do: refInfo(bidderRequest, 'site', loc.hostname),
@@ -354,7 +373,7 @@ export const spec = {
       smt: 1,
       d: '',
       m: createBidMap(bidRequests),
-      cpp: config.getConfig('coppa') ? 1 : 0,
+      cpp: (bidderRequest?.ortb2?.regs?.coppa === 1 || coppaDataHandler.getCoppa()) ? 1 : 0,
       fpd2: bidderRequest.ortb2,
       tmax: bidderRequest.timeout,
       amp: refInfo(bidderRequest, 'isAmp', null),
@@ -382,7 +401,7 @@ export const spec = {
       data: payload,
       method: 'POST',
       browsingTopics: true,
-      url: deepAccess(bidRequests[0], 'params.endpoint', DEFAULT_ENDPOINT),
+      url: bidRequests[0]?.params?.endpoint ?? DEFAULT_ENDPOINT,
       withCredentials: true,
     };
   },
@@ -418,9 +437,9 @@ export const spec = {
     const output = [];
     let hasFrame = false;
 
-    _each(serverResponses, function({ body: response }) {
+    _each(serverResponses, function ({ body: response }) {
       if (response != null && response.p != null && response.p.hreq) {
-        _each(response.p.hreq, function(syncPixel) {
+        _each(response.p.hreq, function (syncPixel) {
           const pixelType =
             syncPixel.indexOf('__st=iframe') !== -1 ? 'iframe' : 'image';
           if (syncOptions.iframeEnabled || pixelType === 'image') {
@@ -454,9 +473,10 @@ export const spec = {
       setUIDSafe(response.am);
     }
 
-    const bidderSettings = config.getConfig('bidderSettings');
-    const settings = bidderSettings?.amx ?? bidderSettings?.standard ?? {};
-    const allowAlternateBidderCodes = !!settings.allowAlternateBidderCodes;
+    const { bidderSettings } = getGlobal();
+    const currentBidder = config.getCurrentBidder();
+    const allowAlternateBidderCodes = alternateCodesAllowed(bidderSettings ?? {}, currentBidder) ||
+      alternateCodesAllowed(config.getConfig('bidderSettings') ?? {}, currentBidder);
 
     return flatMap(Object.keys(response.r), (bidID) => {
       return flatMap(response.r[bidID], (siteBid) =>
@@ -470,10 +490,16 @@ export const spec = {
 
           const size = resolveSize(bid, request.data, bidID);
           const defaultExpiration = mediaType === BANNER ? 240 : 300;
-          const { bc: bidderCode, ds: demandSource } = bid.ext ?? {};
+          const {
+            bc: bidderCode,
+            ds: demandSource,
+            dsp: dspCode,
+          } = bid.ext ?? {};
 
           return {
-            ...(bidderCode != null && allowAlternateBidderCodes ? { bidderCode } : {}),
+            ...(bidderCode != null && allowAlternateBidderCodes
+              ? { bidderCode }
+              : {}),
             requestId: bidID,
             cpm: bid.price,
             width: size[0],
@@ -485,6 +511,7 @@ export const spec = {
             meta: {
               advertiserDomains: bid.adomain,
               mediaType,
+              ...(dspCode != null ? { networkId: dspCode } : {}),
               ...(demandSource != null ? { demandSource } : {}),
             },
             mediaType,
@@ -535,14 +562,14 @@ export const spec = {
           U: getUIDSafe(),
           re: ref,
           V: '$prebid.version$',
-          vg: '$$PREBID_GLOBAL$$',
+          vg: getGlobalVarName(),
         };
       }
 
       return {
         A: timeout.bidder,
         mid: params.tagId,
-        a: params.adunitId || timeout.adUnitCode,
+        a: params.adUnitId || timeout.adUnitCode,
         bid: timeout.bidId,
         n: 'g_pbto',
         aud: timeout.transactionId,
@@ -559,7 +586,7 @@ export const spec = {
       body: payload,
       keepalive: true,
       withCredentials: true,
-      method: 'POST'
+      method: 'POST',
     }).catch((_e) => {
       // do nothing; ignore errors
     });

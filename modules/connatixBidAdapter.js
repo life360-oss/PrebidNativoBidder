@@ -1,25 +1,49 @@
+import adapterManager from '../src/adapterManager.js';
 import {
   registerBidder
 } from '../src/adapters/bidderFactory.js';
 
+import { getViewability, isViewabilityMeasurable } from '../libraries/percentInView/percentInView.js';
+
+import { ajax } from '../src/ajax.js';
+import { getStorageManager } from '../src/storageManager.js';
 import {
-  deepAccess,
-  isFn,
-  logError,
+  deepSetValue,
+  formatQS,
+  getWindowTop,
   isArray,
-  formatQS
+  isFn,
+  isNumber,
+  isStr,
+  logError,
 } from '../src/utils.js';
 
 import {
-  ADPOD,
   BANNER,
   VIDEO,
 } from '../src/mediaTypes.js';
+import { getAdUnitElement } from '../src/utils/adUnits.js';
+import { getElementDimensions } from '../libraries/boundingClientRect/boundingClientRect.js';
+import { INSTREAM, OUTSTREAM } from '../src/video.js';
 
 const BIDDER_CODE = 'connatix';
+
 const AD_URL = 'https://capi.connatix.com/rtb/hba';
 const DEFAULT_MAX_TTL = '3600';
 const DEFAULT_CURRENCY = 'USD';
+const CNX_IDS_LOCAL_STORAGE_KEY = 'cnx_user_ids';
+export const storage = getStorageManager({ bidderCode: BIDDER_CODE });
+const ALL_PROVIDERS_RESOLVED_EVENT = 'cnx_all_identity_providers_resolved';
+const IDENTITY_PROVIDER_COLLECTION_UPDATED_EVENT = 'cnx_identity_provider_collection_updated';
+let cnxIdsValues;
+
+const EVENTS_URL = 'https://capi.connatix.com/tr/am';
+
+export const dep = {
+  ajax
+};
+
+let context = {};
 
 /*
  * Get the bid floor value from the bid object, either using the getFloor function or by accessing the 'params.bidfloor' property.
@@ -27,7 +51,7 @@ const DEFAULT_CURRENCY = 'USD';
  */
 export function getBidFloor(bid) {
   if (!isFn(bid.getFloor)) {
-    return deepAccess(bid, 'params.bidfloor', 0);
+    return bid?.params?.bidfloor ?? 0;
   }
 
   try {
@@ -36,7 +60,7 @@ export function getBidFloor(bid) {
       mediaType: '*',
       size: '*',
     });
-    return bidFloor.floor;
+    return bidFloor?.floor;
   } catch (err) {
     logError(err);
     return 0;
@@ -45,20 +69,176 @@ export function getBidFloor(bid) {
 
 export function validateBanner(mediaTypes) {
   if (!mediaTypes[BANNER]) {
+    // Undefined banner means no banner ads, which is a valid option
     return true;
   }
 
-  const banner = deepAccess(mediaTypes, BANNER, {});
+  const banner = mediaTypes?.[BANNER] || {};
   return (Boolean(banner.sizes) && isArray(mediaTypes[BANNER].sizes) && mediaTypes[BANNER].sizes.length > 0);
 }
 
 export function validateVideo(mediaTypes) {
   const video = mediaTypes[VIDEO];
   if (!video) {
+    // Undefined video means no video ads, which is a valid option
     return true;
   }
 
-  return video.context !== ADPOD;
+  return video.context === INSTREAM || video.context === OUTSTREAM;
+}
+
+export function _getMinSize(sizes) {
+  if (!sizes || sizes.length === 0) {
+    return;
+  }
+
+  return sizes.reduce((minSize, currentSize) => {
+    const minArea = minSize.w * minSize.h;
+    const currentArea = currentSize.w * currentSize.h;
+    return currentArea < minArea ? currentSize : minSize;
+  });
+}
+
+function getDomElement(elementId) {
+  const getElementFromDoc = doc => {
+    let element;
+
+    try {
+      element = doc.querySelector(elementId);
+    } catch (e) {
+      /* noop */
+    }
+
+    if (!element) {
+      element = doc.getElementById(elementId);
+    }
+
+    return element;
+  };
+
+  let viewabilityContainer = getElementFromDoc(document);
+  if (viewabilityContainer) {
+    return viewabilityContainer;
+  }
+
+  const topDocument = getWindowTop().document;
+  if (document !== topDocument) {
+    return getElementFromDoc(topDocument);
+  }
+}
+
+export function detectViewability(bid) {
+  const { params } = bid;
+
+  const viewabilityContainerIdentifier = params.viewabilityContainerIdentifier;
+
+  let element = null;
+  let bidParamSizes;
+  let minSize = [];
+
+  if (isStr(viewabilityContainerIdentifier)) {
+    try {
+      element = getDomElement(viewabilityContainerIdentifier);
+
+      if (element) {
+        const { width, height } = getElementDimensions(element);
+        bidParamSizes = [width, height];
+        minSize = _getMinSize(bidParamSizes);
+      }
+    } catch (e) {
+      logError(`Error while trying to find viewability container element: ${viewabilityContainerIdentifier}`);
+    }
+  }
+
+  if (!element) {
+    // Get the sizes from the mediaTypes object if it exists, otherwise use the sizes array from the bid object
+    bidParamSizes = bid.mediaTypes && bid.mediaTypes.banner && bid.mediaTypes.banner.sizes ? bid.mediaTypes.banner.sizes : bid.sizes;
+    bidParamSizes = typeof bidParamSizes === 'undefined' && bid.mediaType && bid.mediaType.video && bid.mediaType.video.playerSize ? bid.mediaType.video.playerSize : bidParamSizes;
+    bidParamSizes = typeof bidParamSizes === 'undefined' && bid.mediaType && bid.mediaType.video && isNumber(bid.mediaType.video.w) && isNumber(bid.mediaType.h) ? [bid.mediaType.video.w, bid.mediaType.video.h] : bidParamSizes;
+    minSize = _getMinSize(bidParamSizes ?? []);
+    element = getAdUnitElement(bid);
+  }
+
+  if (isViewabilityMeasurable(element)) {
+    const minSizeObj = {
+      w: minSize[0],
+      h: minSize[1]
+    };
+    return Math.round(getViewability(element, getWindowTop(), minSizeObj));
+  }
+
+  return null;
+}
+
+export function _getBidRequests(validBidRequests) {
+  return validBidRequests.map(bid => {
+    const {
+      bidId,
+      mediaTypes,
+      params,
+      sizes,
+    } = bid;
+    const { placementId, viewabilityContainerIdentifier } = params;
+    let detectedViewabilityPercentage = detectViewability(bid);
+    if (isNumber(detectedViewabilityPercentage)) {
+      detectedViewabilityPercentage = detectedViewabilityPercentage / 100;
+    }
+    const bidRequest = {
+      bidId,
+      mediaTypes,
+      sizes,
+      placementId,
+      floor: getBidFloor(bid),
+      hasViewabilityContainerId: Boolean(viewabilityContainerIdentifier),
+      declaredViewabilityPercentage: bid.params.viewabilityPercentage ?? null,
+      detectedViewabilityPercentage,
+    };
+
+    const gpid = bid?.ortb2Imp?.ext?.gpid;
+    if (gpid && isStr(gpid)) {
+      bidRequest.gpid = gpid;
+    }
+
+    return bidRequest;
+  });
+}
+
+/**
+ * Get ids from Prebid User ID Modules and add them to the payload
+ */
+function _handleEids(payload, validBidRequests) {
+  const bidUserIdAsEids = validBidRequests?.[0]?.userIdAsEids;
+  if (isArray(bidUserIdAsEids) && bidUserIdAsEids.length > 0) {
+    deepSetValue(payload, 'userIdList', bidUserIdAsEids);
+  }
+}
+
+export function hasQueryParams(url) {
+  try {
+    const urlObject = new URL(url);
+    return !!urlObject.search;
+  } catch (e) {
+    return false;
+  }
+}
+
+function _appendQueryParams(url, queryParams) {
+  if (!queryParams) {
+    return url;
+  }
+  return url + (hasQueryParams(url) ? `&${queryParams}` : `?${queryParams}`);
+}
+
+export function saveInLocalStorage(name, value) {
+  storage.setDataInLocalStorage(name, JSON.stringify(value));
+  cnxIdsValues = value;
+}
+
+export function readFromLocalStorage(name) {
+  const fromLocalStorage = storage.getDataFromLocalStorage(name);
+  const parsedLocalStorage = fromLocalStorage ? JSON.parse(fromLocalStorage) : undefined;
+
+  return parsedLocalStorage || undefined;
 }
 
 export const spec = {
@@ -72,27 +252,25 @@ export const spec = {
    * Otherwise, the request to the Connatix server is not made
    */
   isBidRequestValid: (bid = {}) => {
-    const bidId = deepAccess(bid, 'bidId');
-    const mediaTypes = deepAccess(bid, 'mediaTypes', {});
-    const params = deepAccess(bid, 'params', {});
-    const bidder = deepAccess(bid, 'bidder');
+    const bidId = bid?.bidId;
+    const mediaTypes = bid?.mediaTypes || {};
+    const params = bid?.params || {};
 
     const hasBidId = Boolean(bidId);
-    const isValidBidder = (bidder === BIDDER_CODE);
     const hasMediaTypes = Boolean(mediaTypes) && (Boolean(mediaTypes[BANNER]) || Boolean(mediaTypes[VIDEO]));
     const isValidBanner = validateBanner(mediaTypes);
     const isValidVideo = validateVideo(mediaTypes);
+    const isValidViewability = typeof params.viewabilityPercentage === 'undefined' || (isNumber(params.viewabilityPercentage) && params.viewabilityPercentage >= 0 && params.viewabilityPercentage <= 1);
     const hasRequiredBidParams = Boolean(params.placementId);
 
-    const isValid = isValidBidder && hasBidId && hasMediaTypes && isValidBanner && isValidVideo && hasRequiredBidParams;
+    const isValid = hasBidId && hasMediaTypes && isValidBanner && isValidVideo && hasRequiredBidParams && isValidViewability;
     if (!isValid) {
       logError(
-        `Invalid bid request: 
-          isValidBidder: ${isValidBidder}, 
-          hasBidId: ${hasBidId}, 
-          hasMediaTypes: ${hasMediaTypes}, 
-          isValidBanner: ${isValidBanner}, 
-          isValidVideo: ${isValidVideo}, 
+        `Invalid bid request:
+          hasBidId: ${hasBidId},
+          hasMediaTypes: ${hasMediaTypes},
+          isValidBanner: ${isValidBanner},
+          isValidVideo: ${isValidVideo},
           hasRequiredBidParams: ${hasRequiredBidParams}`
       );
     }
@@ -105,21 +283,13 @@ export const spec = {
    * Return an object containing the request method, url, and the constructed payload.
    */
   buildRequests: (validBidRequests = [], bidderRequest = {}) => {
-    const bidRequests = validBidRequests.map(bid => {
-      const {
-        bidId,
-        mediaTypes,
-        params,
-        sizes,
-      } = bid;
-      return {
-        bidId,
-        mediaTypes,
-        sizes,
-        placementId: params.placementId,
-        floor: getBidFloor(bid),
-      };
-    });
+    const bidRequests = _getBidRequests(validBidRequests);
+    let userIds;
+    try {
+      userIds = readFromLocalStorage(CNX_IDS_LOCAL_STORAGE_KEY) || cnxIdsValues;
+    } catch (error) {
+      userIds = cnxIdsValues;
+    }
 
     const requestPayload = {
       ortb2: bidderRequest.ortb2,
@@ -127,13 +297,18 @@ export const spec = {
       uspConsent: bidderRequest.uspConsent,
       gppConsent: bidderRequest.gppConsent,
       refererInfo: bidderRequest.refererInfo,
+      identityProviderData: userIds,
       bidRequests,
     };
+
+    _handleEids(requestPayload, validBidRequests);
+
+    context = requestPayload;
 
     return {
       method: 'POST',
       url: AD_URL,
-      data: requestPayload
+      data: context
     };
   },
 
@@ -163,17 +338,20 @@ export const spec = {
       creativeId: bidResponse.CreativeId,
       ad: bidResponse.Ad,
       vastXml: bidResponse.VastXml,
+      lurl: bidResponse.Lurl,
       referrer: referrer,
     }));
   },
 
   /*
    * Determine the user sync type (either 'iframe' or 'image') based on syncOptions.
+   * The iframe sync (UserSyncEndpoint) is preferred because it returns identity data via postMessage;
+   * the image sync (PixelSyncEndpoint, may be null) is used only when iframe syncs are not allowed.
    * Construct the sync URL by appending required query parameters such as gdpr, ccpa, and coppa consents.
    * Return an array containing an object with the sync type and the constructed URL.
    */
-  getUserSyncs: (syncOptions, serverResponses, gdprConsent, uspConsent, gppConsent) => {
-    if (!syncOptions.iframeEnabled) {
+  getUserSyncs: (syncOptions, serverResponses, gdprConsent, uspConsent, gppConsent, coppa) => {
+    if (!syncOptions.iframeEnabled && !syncOptions.pixelEnabled) {
       return [];
     }
 
@@ -199,15 +377,97 @@ export const spec = {
       params['us_privacy'] = encodeURIComponent(uspConsent);
     }
 
-    const syncUrl = serverResponses[0].body.UserSyncEndpoint;
-    const queryParams = Object.keys(params).length > 0 ? formatQS(params) : '';
+    if (gppConsent?.gppString && gppConsent?.applicableSections?.length) {
+      params['gpp'] = encodeURIComponent(gppConsent.gppString);
+      params['gpp_sid'] = gppConsent.applicableSections.join(',');
+    }
 
-    const url = queryParams ? `${syncUrl}?${queryParams}` : syncUrl;
-    return [{
-      type: 'iframe',
-      url
-    }];
-  }
+    if (coppa) {
+      params['coppa'] = 1;
+    }
+
+    const queryParams = Object.keys(params).length > 0 ? formatQS(params) : '';
+    const { UserSyncEndpoint, PixelSyncEndpoint } = serverResponses[0].body || {};
+
+    if (syncOptions.iframeEnabled && UserSyncEndpoint && isStr(UserSyncEndpoint)) {
+      window.addEventListener('message', function handler(event) {
+        if (!event.data || event.origin !== 'https://cds.connatix.com' || !event.data.cnx) {
+          return;
+        }
+
+        const { message, data } = event.data.cnx;
+
+        if (message === ALL_PROVIDERS_RESOLVED_EVENT) {
+          this.removeEventListener('message', handler);
+          event.stopImmediatePropagation();
+        }
+
+        if (message === ALL_PROVIDERS_RESOLVED_EVENT || message === IDENTITY_PROVIDER_COLLECTION_UPDATED_EVENT) {
+          if (data) {
+            saveInLocalStorage(CNX_IDS_LOCAL_STORAGE_KEY, data);
+          }
+        }
+      }, true);
+
+      return [{
+        type: 'iframe',
+        url: _appendQueryParams(UserSyncEndpoint, queryParams)
+      }];
+    }
+
+    if (syncOptions.pixelEnabled && PixelSyncEndpoint && isStr(PixelSyncEndpoint)) {
+      return [{
+        type: 'image',
+        url: _appendQueryParams(PixelSyncEndpoint, queryParams)
+      }];
+    }
+
+    return [];
+  },
+
+  isConnatix: (aliasName) => {
+    if (!aliasName) {
+      return false;
+    }
+
+    const originalBidderName = adapterManager.aliasRegistry[aliasName] || aliasName;
+    return originalBidderName === BIDDER_CODE;
+  },
+
+  /**
+   * Register bidder specific code, which will execute if the server response time is greater than auction timeout
+   */
+  onTimeout: (timeoutData) => {
+    const connatixBidRequestTimeout = timeoutData.find(bidderRequest => spec.isConnatix(bidderRequest.bidder));
+
+    // Log only it is a timeout for Connatix
+    // Otherwise it is not relevant for us
+    if (!connatixBidRequestTimeout) {
+      return;
+    }
+    const requestTimeout = connatixBidRequestTimeout.timeout;
+    const timeout = isNumber(requestTimeout) ? requestTimeout : undefined;
+    spec.triggerEvent({ type: 'Timeout', timeout, context });
+  },
+
+  /**
+   * Register bidder specific code, which will execute if a bid from this bidder won the auction
+   */
+  onBidWon(bidWinData) {
+    if (bidWinData == null) {
+      return;
+    }
+    const { bidder, cpm, requestId, bidId, adUnitCode, timeToRespond, auctionId } = bidWinData;
+
+    spec.triggerEvent({ type: 'BidWon', bestBidBidder: bidder, bestBidPrice: cpm, requestId, bidId, adUnitCode, timeToRespond, auctionId, context });
+  },
+
+  triggerEvent(data) {
+    dep.ajax(EVENTS_URL, null, JSON.stringify(data), {
+      method: 'POST',
+      withCredentials: false
+    });
+  },
 };
 
 registerBidder(spec);

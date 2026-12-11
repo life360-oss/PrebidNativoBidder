@@ -9,12 +9,15 @@ import { logError } from '../src/utils.js';
 import { ajax } from '../src/ajax.js';
 import { submodule } from '../src/hook.js';
 import { getRefererInfo } from '../src/refererDetection.js';
+import { activityParams } from '../src/activities/activityParams.js';
+import { MODULE_TYPE_UID } from '../src/activities/modules.js';
 
 /**
  * @typedef {import('../modules/userId/index.js').Submodule} Submodule
  * @typedef {import('../modules/userId/index.js').SubmoduleConfig} SubmoduleConfig
  * @typedef {import('../modules/userId/index.js').ConsentData} ConsentData
  * @typedef {import('../modules/userId/index.js').IdResponse} IdResponse
+ * @typedef {import('./fabrickIdSystem.d.ts').FabrickIdParams} FabrickIdParams
  */
 
 /** @type {Submodule} */
@@ -43,15 +46,15 @@ export const fabrickIdSubmodule = {
    * performs action to obtain id and return a value in the callback's response argument
    * @function getId
    * @param {SubmoduleConfig} [config]
-   * @param {ConsentData}
-   * @param {Object} cacheIdObj - existing id, if any consentData]
+   * @param {ConsentData} consentData
+   * @param {Object} cacheIdObj - existing id, if any
    * @returns {IdResponse|undefined}
    */
   getId(config, consentData, cacheIdObj) {
     try {
       const configParams = (config && config.params) || {};
       if (window.fabrickMod1) {
-        window.fabrickMod1(configParams, consentData, cacheIdObj);
+        window.fabrickMod1(configParams, consentData?.gdpr, cacheIdObj);
       }
       if (!configParams || !configParams.apiKey || typeof configParams.apiKey !== 'string') {
         logError('fabrick submodule requires an apiKey.');
@@ -59,15 +62,19 @@ export const fabrickIdSubmodule = {
       }
       try {
         let url = _getBaseUrl(configParams);
-        let keysArr = Object.keys(configParams);
-        for (let i in keysArr) {
-          let k = keysArr[i];
+        const keysArr = Object.keys(configParams);
+        for (const i in keysArr) {
+          const k = keysArr[i];
           if (k === 'url' || k === 'refererInfo' || (k.length > 3 && k.substring(0, 3) === 'max')) {
             continue;
           }
           let v = configParams[k];
+          if (k === 'lmt' && typeof v === 'boolean') {
+            // the docs list lmt as a Boolean; send it as the 0/1 the endpoint expects instead of dropping it
+            v = v ? 1 : 0;
+          }
           if (Array.isArray(v)) {
-            for (let j in v) {
+            for (const j in v) {
               if (typeof v[j] === 'string' || typeof v[j] === 'number') {
                 url += `${k}=${v[j]}&`;
               }
@@ -96,7 +103,7 @@ export const fabrickIdSubmodule = {
             success: response => {
               if (window.fabrickMod2) {
                 return window.fabrickMod2(
-                  callback, response, configParams, consentData, cacheIdObj);
+                  callback, response, configParams, consentData?.gdpr, cacheIdObj);
               } else {
                 let responseObj;
                 if (response) {
@@ -115,9 +122,9 @@ export const fabrickIdSubmodule = {
               callback();
             }
           };
-          ajax(url, callbacks, null, {method: 'GET', withCredentials: true});
+          ajax(url, callbacks, null, { method: 'GET', withCredentials: true });
         };
-        return {callback: resp};
+        return { callback: resp };
       } catch (e) {
         logError(`fabrickIdSystem encountered an error`, e);
       }
@@ -137,7 +144,7 @@ function _getRefererInfo(configParams) {
   if (configParams.refererInfo) {
     return configParams.refererInfo;
   } else {
-    return getRefererInfo();
+    return getRefererInfo(activityParams(MODULE_TYPE_UID, 'fabrickId'));
   }
 }
 

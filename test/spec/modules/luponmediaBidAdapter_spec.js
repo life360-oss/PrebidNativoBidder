@@ -1,388 +1,477 @@
-import { resetUserSync, spec, hasValidSupplyChainParams } from 'modules/luponmediaBidAdapter.js';
-const ENDPOINT_URL = 'https://rtb.adxpremium.services/openrtb2/auction';
+import { expect } from 'chai';
+import sinon from 'sinon';
+import { resetUserSync, spec } from 'modules/luponmediaBidAdapter.js';
+import { config } from 'src/config.js';
 
-describe('luponmediaBidAdapter', function () {
-  describe('isBidRequestValid', function () {
-    let bid = {
-      'bidder': 'luponmedia',
-      'params': {
-        'siteId': 12345,
-        'keyId': '4o2c4'
-      },
-      'adUnitCode': 'test-div',
-      'sizes': [[300, 250]],
-      'bidId': 'g1987234bjkads',
-      'bidderRequestId': '290348ksdhkas89324',
-      'auctionId': '20384rlek235',
+describe('luponmediaBidAdapter (LuponMedia S2S)', function () {
+  function bidRequest(params, extra = {}) {
+    return {
+      bidder: 'luponmedia',
+      bidId: 'bid-' + params.key,
+      adUnitCode: 'div-' + params.key,
+      auctionId: 'auction-1',
+      mediaTypes: { banner: { sizes: [[300, 250]] } },
+      params,
+      ...extra,
     };
+  }
 
-    it('should return true when required params are found', function () {
-      expect(spec.isBidRequestValid(bid)).to.equal(true);
+  const bidderRequest = {
+    bidderCode: 'luponmedia',
+    auctionId: 'auction-1',
+    timeout: 1000,
+    refererInfo: { page: 'https://example.com/a', domain: 'example.com' },
+    ortb2: { site: { page: 'https://example.com/a', domain: 'example.com' } },
+  };
+
+  describe('isBidRequestValid', function () {
+    it('requires a valid key', function () {
+      expect(spec.isBidRequestValid(bidRequest({ key: 'acme' }))).to.equal(true);
+      expect(spec.isBidRequestValid(bidRequest({ key: 'Acme.home-mpu' }))).to.equal(true);
+      ['', 'acme.', '.acme', 'a b', 'acme..x', 'acme/x', 'a"b'].forEach(key => {
+        expect(spec.isBidRequestValid(bidRequest({ key })), key).to.equal(false);
+      });
+      expect(spec.isBidRequestValid(bidRequest({ key: 42 }))).to.equal(false);
+      expect(spec.isBidRequestValid({ bidder: 'luponmedia' })).to.equal(false);
     });
 
-    it('should return false when required params are not passed', function () {
-      let invalidBid = Object.assign({}, bid);
-      delete invalidBid.params;
-      invalidBid.params = {
-        'siteId': 12345
-      };
-      expect(spec.isBidRequestValid(invalidBid)).to.equal(false);
+    it('rejects the old publisherId / placementId params', function () {
+      expect(spec.isBidRequestValid(bidRequest({ publisherId: 'pub', placementId: 'plc' }))).to.equal(false);
     });
   });
 
   describe('buildRequests', function () {
-    let bidRequests = [
-      {
-        'bidder': 'luponmedia',
-        'params': {
-          'siteId': 303522,
-          'keyId': '4o2c4'
-        },
-        'crumbs': {
-          'pubcid': '8d8b16cb-1383-4a0f-b4bb-0be28464d974'
-        },
-        'mediaTypes': {
-          'banner': {
-            'sizes': [
-              [
-                300,
-                250
-              ]
-            ]
-          }
-        },
-        'adUnitCode': 'div-gpt-ad-1533155193780-2',
-        'transactionId': '585d96a5-bd93-4a89-b8ea-0f546f3aaa82',
-        'sizes': [
-          [
-            300,
-            250
-          ]
-        ],
-        'bidId': '268a30af10dd6f',
-        'bidderRequestId': '140411b5010a2a',
-        'auctionId': '7376c117-b7aa-49f5-a661-488543deeefd',
-        'src': 'client',
-        'bidRequestsCount': 1,
-        'bidderRequestsCount': 1,
-        'bidderWinsCount': 0,
-        'schain': {
-          'ver': '1.0',
-          'complete': 1,
-          'nodes': [
-            {
-              'asi': 'novi.ba',
-              'sid': '199424',
-              'hp': 1
-            }
-          ]
-        }
-      }
-    ];
+    afterEach(function () { config.resetConfig(); });
 
-    let bidderRequest = {
-      'bidderCode': 'luponmedia',
-      'auctionId': '7376c117-b7aa-49f5-a661-488543deeefd',
-      'bidderRequestId': '140411b5010a2a',
-      'bids': [
-        {
-          'bidder': 'luponmedia',
-          'params': {
-            'siteId': 303522,
-            'keyId': '4o2c4'
-          },
-          'crumbs': {
-            'pubcid': '8d8b16cb-1383-4a0f-b4bb-0be28464d974'
-          },
-          'mediaTypes': {
-            'banner': {
-              'sizes': [
-                [
-                  300,
-                  250
-                ]
-              ]
-            }
-          },
-          'adUnitCode': 'div-gpt-ad-1533155193780-2',
-          'transactionId': '585d96a5-bd93-4a89-b8ea-0f546f3aaa82',
-          'sizes': [
-            [
-              300,
-              250
-            ]
-          ],
-          'bidId': '268a30af10dd6f',
-          'bidderRequestId': '140411b5010a2a',
-          'auctionId': '7376c117-b7aa-49f5-a661-488543deeefd',
-          'src': 'client',
-          'bidRequestsCount': 1,
-          'bidderRequestsCount': 1,
-          'bidderWinsCount': 0,
-          'schain': {
-            'ver': '1.0',
-            'complete': 1,
-            'nodes': [
-              {
-                'asi': 'novi.ba',
-                'sid': '199424',
-                'hp': 1
-              }
-            ]
-          }
-        }
-      ],
-      'auctionStart': 1587413920820,
-      'timeout': 1500,
-      'refererInfo': {
-        'page': 'https://novi.ba/clanak/176067/fast-car-beginner-s-guide-to-tuning-turbo-engines',
-        'reachedTop': true,
-        'numIframes': 0,
-        'stack': [
-          'https://novi.ba/clanak/176067/fast-car-beginner-s-guide-to-tuning-turbo-engines'
-        ]
-      },
-      'start': 1587413920835,
-      ortb2: {
-        source: {
-          tid: 'mock-tid'
-        }
-      },
-    };
+    it('keeps a generated request id when the auction id is not shared (TIDs disabled)', function () {
+      const bids = [bidRequest({ key: 'acme' }, { auctionId: null })];
+      const [req] = spec.buildRequests(bids, { ...bidderRequest, auctionId: null, bids });
+      expect(req.data.id).to.be.a('string').and.not.empty;
+    });
 
-    it('sends bid request to ENDPOINT via POST', function () {
-      const requests = spec.buildRequests(bidRequests, bidderRequest);
-      let dynRes = JSON.parse(requests.data);
-      expect(requests.url).to.equal(ENDPOINT_URL);
-      expect(requests.method).to.equal('POST');
-      expect(JSON.parse(requests.data)).to.deep.include({
-        'test': 0,
-        'source': {
-          tid: 'mock-tid',
-          'ext': {'schain': {'ver': '1.0', 'complete': 1, 'nodes': [{'asi': 'novi.ba', 'sid': '199424', 'hp': 1}]}}
-        },
-        'tmax': 1500,
-        'imp': [{
-          'id': '268a30af10dd6f',
-          'secure': 1,
-          'ext': {'luponmedia': {'siteId': 303522, 'keyId': '4o2c4'}},
-          'banner': {'format': [{'w': 300, 'h': 250}]}
-        }],
-        'ext': {'prebid': {'targeting': {'includewinners': true, 'includebidderkeys': false}}},
-        'user': {'id': dynRes.user.id, 'buyeruid': '8d8b16cb-1383-4a0f-b4bb-0be28464d974'},
-        'site': {'page': 'https://novi.ba/clanak/176067/fast-car-beginner-s-guide-to-tuning-turbo-engines'}
-      });
+    it('sends the key per slot and its prefix in the url', function () {
+      const bids = [
+        bidRequest({ key: 'acme' }, { bidId: 'b1', adUnitCode: 'top' }),
+        bidRequest({ key: 'ACME.plc-side' }, { bidId: 'b2', adUnitCode: 'side' }),
+      ];
+      const [req, ...rest] = spec.buildRequests(bids, { ...bidderRequest, bids });
+
+      expect(rest).to.have.length(0);
+      expect(req.method).to.equal('POST');
+      expect(req.url).to.equal('https://api.imanego.com/openrtb2/auction?key=acme');
+      expect(req.data.id).to.equal('auction-1');
+      expect(req.data.tmax).to.be.a('number');
+      expect(req.data.site.publisher).to.equal(undefined);
+      expect(req.data.site.domain).to.equal('example.com');
+      expect(req.data.ext?.prebid?.storedrequest).to.equal(undefined);
+      expect(req.data.ext?.prebid?.analytics).to.equal(undefined);
+      expect(req.data.imp.map(i => i.ext.prebid.imanego.key)).to.deep.equal(['acme', 'acme.plc-side']);
+      expect(req.data.imp.map(i => i.ext.prebid.storedrequest)).to.deep.equal([undefined, undefined]);
+      expect(req.data.imp.map(i => i.ext.prebid.bidder)).to.deep.equal([undefined, undefined]);
+      expect(req.data.imp.map(i => i.ext.prebid.adunitcode)).to.deep.equal(['top', 'side']);
+      expect(req.data.imp[0].banner.format[0]).to.deep.equal({ w: 300, h: 250 });
+    });
+
+    it('sends one request per key prefix', function () {
+      const bids = [
+        bidRequest({ key: 'acme' }, { bidId: 'b1' }),
+        bidRequest({ key: 'other' }, { bidId: 'b2' }),
+        bidRequest({ key: 'acme.side' }, { bidId: 'b3' }),
+      ];
+      const reqs = spec.buildRequests(bids, { ...bidderRequest, bids });
+      expect(reqs.map(r => r.url)).to.deep.equal([
+        'https://api.imanego.com/openrtb2/auction?key=acme',
+        'https://api.imanego.com/openrtb2/auction?key=other',
+      ]);
+      expect(reqs[0].data.imp.map(i => i.ext.prebid.imanego.key)).to.deep.equal(['acme', 'acme.side']);
+    });
+
+    it('groups any valid key, including ones named like object properties', function () {
+      const bids = [bidRequest({ key: 'constructor' }), bidRequest({ key: 'tostring.x' })];
+      const reqs = spec.buildRequests(bids, { ...bidderRequest, bids });
+      expect(reqs.map(r => r.url)).to.deep.equal([
+        'https://api.imanego.com/openrtb2/auction?key=constructor',
+        'https://api.imanego.com/openrtb2/auction?key=tostring',
+      ]);
+    });
+
+    it('ignores unknown params such as dc', function () {
+      const bids = [bidRequest({ key: 'acme', dc: 'eu' })];
+      expect(spec.buildRequests(bids, { ...bidderRequest, bids })[0].url).to.equal('https://api.imanego.com/openrtb2/auction?key=acme');
+    });
+
+    it('allows a localhost endpoint for development only', function () {
+      const bids = [bidRequest({ key: 'acme' })];
+      config.setConfig({ luponmedia: { devEndpoint: 'http://localhost:8000' } });
+      expect(spec.buildRequests(bids, { ...bidderRequest, bids })[0].url).to.equal('http://localhost:8000/openrtb2/auction?key=acme');
+      config.setConfig({ luponmedia: { devEndpoint: 'https://evil.example.com' } });
+      expect(spec.buildRequests(bids, { ...bidderRequest, bids })[0].url).to.equal('https://api.imanego.com/openrtb2/auction?key=acme');
     });
   });
 
   describe('interpretResponse', function () {
-    it('should get correct banner bid response', function () {
-      let response = {
-        'id': '4776d680-15a2-45c3-bad5-db6bebd94a06',
-        'seatbid': [
-          {
-            'bid': [
-              {
-                'id': '2a122246ef72ea',
-                'impid': '2a122246ef72ea',
-                'price': 0.43,
-                'adm': '<a href="https://novi.ba" target="_blank" style="position:absolute; width:300px; height:250px; z-index:5;"> </a><iframe src="https://lupon.media/vijestiba/300x250new/index.html" height="250" width="300" scrolling="no" frameborder="0"></iframe>',
-                'adid': '56380110',
-                'cid': '44724710',
-                'crid': '443801010',
-                'w': 300,
-                'h': 250,
-                'ext': {
-                  'prebid': {
-                    'targeting': {
-                      'hb_bidder': 'luponmedia',
-                      'hb_pb': '0.40',
-                      'hb_size': '300x250'
-                    },
-                    'type': 'banner'
-                  }
-                }
-              }
-            ],
-            'seat': 'luponmedia'
-          }
-        ],
-        'cur': 'USD',
-        'ext': {
-          'responsetimemillis': {
-            'luponmedia': 233
-          },
-          'tmaxrequest': 1500,
-          'usersyncs': {
-            'status': 'ok',
-            'bidder_status': []
-          }
-        }
-      };
+    it('returns bids as luponmedia with the seat in meta and the win event as tracker', function () {
+      const bids = [bidRequest({ key: 'acme' })];
+      const [req] = spec.buildRequests(bids, { ...bidderRequest, bids });
+      const impId = req.data.imp[0].id;
 
-      let expectedResponse = [
-        {
-          'requestId': '2a122246ef72ea',
-          'cpm': '0.43',
-          'width': 300,
-          'height': 250,
-          'creativeId': '443801010',
-          'currency': 'USD',
-          'dealId': '23425',
-          'netRevenue': false,
-          'ttl': 300,
-          'referrer': '',
-          'ad': '<a href="https://novi.ba" target="_blank" style="position:absolute; width:300px; height:250px; z-index:5;"> </a><iframe src="https://lupon.media/vijestiba/300x250new/index.html" height="250" width="300" scrolling="no" frameborder="0"></iframe>'
-        }
-      ];
+      const result = spec.interpretResponse({
+        body: {
+          id: 'auction-1',
+          cur: 'USD',
+          seatbid: [{
+            seat: 'adf',
+            bid: [{
+              id: 'b1',
+              impid: impId,
+              price: 1.25,
+              adm: '<div></div>',
+              crid: 'cr1',
+              w: 300,
+              h: 250,
+              mtype: 1,
+              adomain: ['adv.com'],
+              ext: { prebid: { events: { win: 'https://api.imanego.com/event?t=win&b=b1' } } },
+            }],
+          }],
+        },
+      }, req);
 
-      let bidderRequest = {
-        'data': '{"site":{"page":"https://novi.ba/clanak/176067/fast-car-beginner-s-guide-to-tuning-turbo-engines"}}'
-      };
-
-      let result = spec.interpretResponse({ body: response }, bidderRequest);
-      expect(Object.keys(result[0])).to.have.members(Object.keys(expectedResponse[0]));
+      expect(result).to.have.length(1);
+      expect(result[0].cpm).to.equal(1.25);
+      expect(result[0].netRevenue).to.equal(true);
+      expect(result[0].bidderCode).to.equal(undefined); // core assigns the adapter code (luponmedia)
+      expect(result[0].meta.seat).to.equal('adf');
+      expect(result[0].eventtrackers).to.deep.equal([{ method: 1, event: 500, url: 'https://api.imanego.com/event?t=win&b=b1' }]);
     });
 
-    it('handles nobid responses', function () {
-      let noBidResponse = [];
+    function respondOne(extra) {
+      const bids = [bidRequest({ key: 'acme' })];
+      const [req] = spec.buildRequests(bids, { ...bidderRequest, bids });
+      const [bid] = spec.interpretResponse({
+        body: { id: 'auction-1', cur: 'USD', seatbid: [{ seat: 'adf', bid: [{ id: 'b1', impid: req.data.imp[0].id, price: 1.25, adm: '<div></div>', crid: 'c', w: 300, h: 250, mtype: 1, ...extra }] }] },
+      }, req);
+      return bid;
+    }
 
-      let noBidBidderRequest = {
-        'data': '{"site":{"page":""}}'
-      }
-      let noBidResult = spec.interpretResponse({ body: noBidResponse }, noBidBidderRequest);
-      expect(noBidResult.length).to.equal(0);
+    it('sends the burl as billing tracker and the win event as win tracker, with the price', function () {
+      const bid = respondOne({
+        burl: 'https://partner/bill?p=${AUCTION_PRICE}',
+        ext: { prebid: { events: { win: 'https://partner/win?p=${AUCTION_PRICE}' } } },
+      });
+      expect(bid.eventtrackers).to.deep.equal([
+        { method: 1, event: 1, url: 'https://partner/bill?p=1.25' },
+        { method: 1, event: 500, url: 'https://partner/win?p=1.25' },
+      ]);
+    });
+
+    it('sends a notice the partner repeats in ext.eventtrackers once', function () {
+      const bid = respondOne({
+        burl: 'https://partner/bill?p=${AUCTION_PRICE}',
+        ext: { eventtrackers: [{ method: 1, event: 1, url: 'https://partner/bill?p=${AUCTION_PRICE}' }, { method: 1, event: 1, url: 'https://other/imp' }] },
+      });
+      expect(bid.eventtrackers).to.deep.equal([
+        { method: 1, event: 1, url: 'https://partner/bill?p=1.25' },
+        { method: 1, event: 1, url: 'https://other/imp' },
+      ]);
+    });
+
+    it('adds no trackers without notices', function () {
+      expect(respondOne({}).eventtrackers).to.deep.equal([]);
+    });
+
+    it('marks bids on the publisher\'s own account in meta.billing', function () {
+      const bids = [bidRequest({ key: 'acme' })];
+      const [req] = spec.buildRequests(bids, { ...bidderRequest, bids });
+      const impId = req.data.imp[0].id;
+      const bid = (id, ext) => ({ id, impid: impId, price: 1, adm: '<div></div>', crid: id, w: 300, h: 250, mtype: 1, ext });
+
+      const result = spec.interpretResponse({
+        body: {
+          id: 'auction-1',
+          cur: 'USD',
+          seatbid: [
+            { seat: 'smartadserver', bid: [bid('own', { imanego: { billing: 'publisher_account', account: '4812' } })] },
+            { seat: 'adf', bid: [bid('lupon', {})] },
+          ],
+        },
+      }, req);
+
+      const own = result.find(b => b.meta.seat === 'smartadserver');
+      expect(own.meta.billing).to.equal('publisher_account');
+      expect(own.meta.billingAccount).to.equal('4812');
+      expect(result.find(b => b.meta.seat === 'adf').meta.billing).to.equal(undefined);
+    });
+
+    it('returns every bid, highest first', function () {
+      const bids = [
+        bidRequest({ key: 'acme' }),
+        bidRequest({ key: 'acme.plc-2' }),
+      ];
+      const [req] = spec.buildRequests(bids, { ...bidderRequest, bids });
+      const [imp1, imp2] = req.data.imp.map(imp => imp.id);
+      const bid = (id, impid, price) => ({ id, impid, price, adm: '<div></div>', crid: id, w: 300, h: 250, mtype: 1 });
+
+      const result = spec.interpretResponse({
+        body: {
+          id: 'auction-1',
+          cur: 'USD',
+          seatbid: [
+            { seat: 'adf', bid: [bid('a1', imp1, 1.1), bid('a2', imp1, 0.9), bid('a3', imp2, 0.5)] },
+            { seat: 'rubicon', bid: [bid('r1', imp1, 2.0), bid('r2', imp1, 1.0)] },
+          ],
+        },
+      }, req);
+
+      expect(result.map(b => b.cpm)).to.deep.equal([2.0, 1.1, 1.0, 0.9, 0.5]);
+      expect(result.map(b => b.meta.seat)).to.deep.equal(['rubicon', 'adf', 'rubicon', 'adf', 'adf']);
+      expect(result.filter(b => b.requestId === bids[0].bidId)).to.have.length(4);
+      expect(result.filter(b => b.requestId === bids[1].bidId)).to.have.length(1);
+    });
+
+    it('accepts bids without mtype (takes ext.prebid.type)', function () {
+      const bids = [bidRequest({ key: 'acme' })];
+      const [req] = spec.buildRequests(bids, { ...bidderRequest, bids });
+      const impId = req.data.imp[0].id;
+      const result = spec.interpretResponse({
+        body: {
+          id: 'auction-1',
+          cur: 'USD',
+          seatbid: [{ seat: 'adf', bid: [{ id: 'b1', impid: impId, price: 1.5, adm: '<div></div>', crid: 'c', w: 300, h: 250, ext: { prebid: { type: 'banner' } } }] }],
+        },
+      }, req);
+      expect(result).to.have.length(1);
+      expect(result[0].mediaType).to.equal('banner');
+      expect(result[0].cpm).to.equal(1.5);
+    });
+
+    it('uses the bid id as creative id when crid is missing', function () {
+      const bids = [bidRequest({ key: 'acme' })];
+      const [req] = spec.buildRequests(bids, { ...bidderRequest, bids });
+      const result = spec.interpretResponse({
+        body: { id: 'auction-1', cur: 'USD', seatbid: [{ seat: 'adf', bid: [{ id: 'b9', impid: req.data.imp[0].id, price: 1, adm: '<div></div>', w: 300, h: 250, mtype: 1 }] }] },
+      }, req);
+      expect(result[0].creativeId).to.equal('b9');
+    });
+
+    it('handles empty responses', function () {
+      expect(spec.interpretResponse({ body: undefined }, {})).to.deep.equal([]);
     });
   });
+
+  // Prebid's test run also builds without video (features disabled).
+  if (FEATURES.VIDEO) {
+    describe('outstream video', function () {
+      const outstream = { video: { context: 'outstream', playerSize: [[640, 360]], mimes: ['video/mp4'], protocols: [2, 3] } };
+      const vast = '<VAST version="3.0"></VAST>';
+
+      function respond(req, bids) {
+        return spec.interpretResponse({ body: { id: 'auction-1', cur: 'USD', seatbid: [{ seat: 'rubicon', bid: bids }] } }, req);
+      }
+
+      it('accepts outstream, rejects instream-only ad units', function () {
+        expect(spec.isBidRequestValid(bidRequest({ key: 'acme.outstream' }, { mediaTypes: outstream }))).to.equal(true);
+        expect(spec.isBidRequestValid(bidRequest({ key: 'acme' }, { mediaTypes: { video: { context: 'instream', playerSize: [[640, 360]] } } }))).to.equal(false);
+      });
+
+      it('sends the player as imp.video and no banner', function () {
+        const bids = [bidRequest({ key: 'acme.outstream' }, { mediaTypes: outstream })];
+        const [req] = spec.buildRequests(bids, { ...bidderRequest, bids });
+        const imp = req.data.imp[0];
+        expect(imp.video).to.include({ w: 640, h: 360 });
+        expect(imp.video.mimes).to.deep.equal(['video/mp4']);
+        expect(imp.banner).to.equal(undefined);
+        expect(imp.ext.prebid.imanego.key).to.equal('acme.outstream');
+      });
+
+      it('drops instream video from a banner ad unit', function () {
+        const bids = [bidRequest({ key: 'acme' }, { mediaTypes: { banner: { sizes: [[300, 250]] }, video: { context: 'instream', playerSize: [[640, 360]] } } })];
+        const [req] = spec.buildRequests(bids, { ...bidderRequest, bids });
+        expect(req.data.imp[0].video).to.equal(undefined);
+        expect(req.data.imp[0].banner).to.not.equal(undefined);
+      });
+
+      it('returns VAST bids with the outstream renderer, without the win notice as VAST url', function () {
+        const bids = [bidRequest({ key: 'acme.outstream' }, { mediaTypes: outstream })];
+        const [req] = spec.buildRequests(bids, { ...bidderRequest, bids });
+        const impid = req.data.imp[0].id;
+        const result = respond(req, [
+          { id: 'v1', impid, price: 3, adm: vast, nurl: 'https://partner/win', crid: 'c', ext: { prebid: { type: 'video' } } },
+          { id: 'v2', impid, price: 4, nurl: 'https://partner/win', crid: 'c', ext: { prebid: { type: 'video' } } },
+        ]);
+        expect(result).to.have.length(1); // no VAST to play: dropped
+        expect(result[0].mediaType).to.equal('video');
+        expect(result[0].vastXml).to.equal(vast);
+        expect(result[0].vastUrl).to.equal(undefined);
+        expect(result[0].playerWidth).to.equal(640);
+        expect(result[0].renderer.url).to.equal('https://acdn.adnxs.com/video/outstream/ANOutstreamVideo.js');
+        expect(result[0].eventtrackers).to.deep.equal([{ method: 1, event: 500, url: 'https://partner/win' }]); // no win event: nurl is the win notice
+      });
+
+      it('puts the price into the ${AUCTION_PRICE} macro of the VAST', function () {
+        const bids = [bidRequest({ key: 'acme.outstream' }, { mediaTypes: outstream })];
+        const [req] = spec.buildRequests(bids, { ...bidderRequest, bids });
+        const adm = '<VAST version="3.0"><Impression>https://partner/imp?p=${AUCTION_PRICE}</Impression></VAST>';
+        const [bid] = respond(req, [{ id: 'v1', impid: req.data.imp[0].id, price: 3, adm, crid: 'c', mtype: 2 }]);
+        expect(bid.vastXml).to.equal('<VAST version="3.0"><Impression>https://partner/imp?p=3</Impression></VAST>');
+      });
+
+      it('plays the VAST in the ad unit div with the outstream player', function () {
+        const bids = [bidRequest({ key: 'acme.outstream' }, { mediaTypes: outstream })];
+        const [req] = spec.buildRequests(bids, { ...bidderRequest, bids });
+        const [bid] = respond(req, [{ id: 'v1', impid: req.data.imp[0].id, price: 3, adm: vast, crid: 'c', mtype: 2 }]);
+        const renderAd = sinon.spy();
+        window.ANOutstreamVideo = { renderAd };
+        try {
+          bid.renderer._render({ ...bid, adUnitCode: 'div-acme.outstream', renderer: { push: (fn) => fn(), getConfig: () => ({ skippable: true }) } });
+        } finally {
+          delete window.ANOutstreamVideo;
+        }
+        sinon.assert.calledOnce(renderAd);
+        expect(renderAd.firstCall.args[0]).to.deep.equal({
+          sizes: [640, 360],
+          targetId: 'div-acme.outstream',
+          adResponse: { content: vast },
+          rendererOptions: { skippable: true },
+        });
+      });
+
+      it('installs the default renderer when the ad unit renderer is a backup only', function () {
+        const bids = [bidRequest({ key: 'acme.outstream' }, { mediaTypes: outstream, renderer: { url: 'https://pub/renderer.js', render() {}, backupOnly: true } })];
+        const [req] = spec.buildRequests(bids, { ...bidderRequest, bids });
+        const result = respond(req, [{ id: 'v1', impid: req.data.imp[0].id, price: 3, adm: vast, crid: 'c', mtype: 2 }]);
+        expect(result[0].renderer.url).to.equal('https://acdn.adnxs.com/video/outstream/ANOutstreamVideo.js');
+      });
+
+      it('leaves rendering to a renderer the ad unit brings', function () {
+        const bids = [bidRequest({ key: 'acme.outstream' }, { mediaTypes: outstream, renderer: { url: 'https://pub/renderer.js', render() {} } })];
+        const [req] = spec.buildRequests(bids, { ...bidderRequest, bids });
+        const result = respond(req, [{ id: 'v1', impid: req.data.imp[0].id, price: 3, adm: vast, crid: 'c', mtype: 2 }]);
+        expect(result).to.have.length(1);
+        expect(result[0].renderer).to.equal(undefined);
+      });
+    });
+  }
+
+  if (FEATURES.NATIVE) {
+    describe('native', function () {
+      const nativeOrtbRequest = { ver: '1.2', assets: [{ id: 1, required: 1, title: { len: 90 } }, { id: 2, required: 1, img: { type: 3, wmin: 300, hmin: 157 } }] };
+      const nativeBid = (extra) => bidRequest({ key: 'acme.native' }, { mediaTypes: { native: { ortb: nativeOrtbRequest } }, nativeOrtbRequest, ...extra });
+      const assets = [{ id: 1, title: { text: 'Hello' } }, { id: 2, img: { url: 'https://img/1.jpg', w: 300, h: 157 } }];
+
+      it('sends the native request and no banner', function () {
+        const bids = [nativeBid()];
+        const [req] = spec.buildRequests(bids, { ...bidderRequest, bids });
+        const imp = req.data.imp[0];
+        const native = JSON.parse(imp.native.request);
+        expect(native.assets).to.have.length(2);
+        expect(native.plcmttype).to.equal(1);
+        expect(native.eventtrackers).to.deep.equal([{ event: 1, methods: [1] }]);
+        expect(imp.banner).to.equal(undefined);
+      });
+
+      it('returns native bids, unwrapping {"native": ...} and dropping ones without assets', function () {
+        const bids = [nativeBid()];
+        const [req] = spec.buildRequests(bids, { ...bidderRequest, bids });
+        const impid = req.data.imp[0].id;
+        const result = spec.interpretResponse({
+          body: {
+            id: 'auction-1',
+            cur: 'USD',
+            seatbid: [{
+              seat: 'adf',
+              bid: [
+                { id: 'n1', impid, price: 1, adm: JSON.stringify({ native: { ver: '1.2', assets, link: { url: 'https://adv' } } }), crid: 'c', ext: { prebid: { type: 'native' } } },
+                { id: 'n2', impid, price: 2, adm: JSON.stringify({ ver: '1.2', assets, link: { url: 'https://adv' } }), crid: 'c', mtype: 4 },
+                { id: 'n3', impid, price: 3, adm: 'not json', crid: 'c', mtype: 4 },
+              ],
+            }],
+          },
+        }, req);
+        expect(result.map(b => b.cpm)).to.deep.equal([2, 1]);
+        result.forEach(b => {
+          expect(b.mediaType).to.equal('native');
+          expect(b.native.ortb.assets).to.have.length(2);
+        });
+      });
+
+      it('keeps the native nurl as the win notice when there is no win event', function () {
+        const bids = [nativeBid()];
+        const [req] = spec.buildRequests(bids, { ...bidderRequest, bids });
+        const adm = JSON.stringify({ ver: '1.2', assets, link: { url: 'https://adv' } });
+        const [bid] = spec.interpretResponse({
+          body: { id: 'auction-1', cur: 'USD', seatbid: [{ seat: 'adf', bid: [{ id: 'n1', impid: req.data.imp[0].id, price: 1, adm, nurl: 'https://partner/win', crid: 'c', mtype: 4 }] }] },
+        }, req);
+        expect(bid.eventtrackers).to.deep.equal([{ method: 1, event: 500, url: 'https://partner/win' }]);
+      });
+
+      it('strips prototype keys from the native response', function () {
+        const bids = [nativeBid()];
+        const [req] = spec.buildRequests(bids, { ...bidderRequest, bids });
+        const adm = `{"ver":"1.2","assets":${JSON.stringify(assets)},"__proto__":{"polluted":1},"link":{"url":"https://adv"}}`;
+        const result = spec.interpretResponse({
+          body: { id: 'auction-1', cur: 'USD', seatbid: [{ seat: 'adf', bid: [{ id: 'n1', impid: req.data.imp[0].id, price: 1, adm, crid: 'c', mtype: 4 }] }] },
+        }, req);
+        expect(result).to.have.length(1);
+        expect(Object.prototype.hasOwnProperty.call(result[0].native.ortb, '__proto__')).to.equal(false);
+        expect({}.polluted).to.equal(undefined);
+      });
+
+      it('passes a native request that is not JSON through unchanged', function () {
+        const bids = [nativeBid({ ortb2Imp: { native: { request: 'not json' } } })];
+        const [req] = spec.buildRequests(bids, { ...bidderRequest, bids });
+        expect(req.data.imp[0].native.request).to.equal('not json');
+      });
+
+      it('keeps a native ad unit that also lists instream video', function () {
+        const bid = nativeBid({ mediaTypes: { native: { ortb: nativeOrtbRequest }, video: { context: 'instream', playerSize: [[640, 360]] } } });
+        expect(spec.isBidRequestValid(bid)).to.equal(true);
+      });
+    });
+  }
 
   describe('getUserSyncs', function () {
-    const bidResponse1 = {
-      'body': {
-        'ext': {
-          'responsetimemillis': {
-            'luponmedia': 233
-          },
-          'tmaxrequest': 1500,
-          'usersyncs': {
-            'status': 'ok',
-            'bidder_status': [
-              {
-                'bidder': 'luponmedia',
-                'no_cookie': true,
-                'usersync': {
-                  'url': 'https://adxpremium.services/api/usersync',
-                  'type': 'redirect'
-                }
-              },
-              {
-                'bidder': 'luponmedia',
-                'no_cookie': true,
-                'usersync': {
-                  'url': 'https://adxpremium.services/api/iframeusersync',
-                  'type': 'iframe'
-                }
-              }
-            ]
-          }
-        }
-      }
-    };
+    beforeEach(function () { resetUserSync(); });
+    afterEach(function () { config.resetConfig(); });
 
-    const bidResponse2 = {
-      'body': {
-        'ext': {
-          'responsetimemillis': {
-            'luponmedia': 233
-          },
-          'tmaxrequest': 1500,
-          'usersyncs': {
-            'status': 'no_cookie',
-            'bidder_status': []
-          }
-        }
-      }
-    };
+    it('loads the sync page once with consent params', function () {
+      const bids = [bidRequest({ key: 'acme' })];
+      spec.buildRequests(bids, { ...bidderRequest, bids });
 
-    it('should use a sync url from first response (pixel and iframe)', function () {
-      const syncs = spec.getUserSyncs({ pixelEnabled: true, iframeEnabled: true }, [bidResponse1, bidResponse2]);
-      expect(syncs).to.deep.equal([
-        {
-          type: 'image',
-          url: 'https://adxpremium.services/api/usersync'
-        },
-        {
-          type: 'iframe',
-          url: 'https://adxpremium.services/api/iframeusersync'
-        }
-      ]);
+      const syncs = spec.getUserSyncs(
+        { iframeEnabled: true },
+        [],
+        { gdprApplies: true, consentString: 'CONSENT' },
+        '1YNN',
+        { gppString: 'GPP', applicableSections: [2, 6] }
+      );
+      expect(syncs).to.deep.equal([{
+        type: 'iframe',
+        url: 'https://sync.imanego.com/sync?gdpr=1&gdpr_consent=CONSENT&us_privacy=1YNN&gpp=GPP&gpp_sid=2,6',
+      }]);
+      expect(spec.getUserSyncs({ iframeEnabled: true }, [])).to.deep.equal([]);
     });
 
-    it('handle empty response (e.g. timeout)', function () {
-      const syncs = spec.getUserSyncs({ pixelEnabled: true, iframeEnabled: true }, []);
-      expect(syncs).to.deep.equal([]);
+    it('needs iframe or image syncs enabled', function () {
+      expect(spec.getUserSyncs({ iframeEnabled: false, pixelEnabled: false }, [])).to.deep.equal([]);
     });
 
-    it('returns empty syncs when not pixel enabled and not iframe enabled', function () {
-      const syncs = spec.getUserSyncs({ pixelEnabled: false, iframeEnabled: false }, [bidResponse1]);
-      expect(syncs).to.deep.equal([]);
+    it('prefers the sync page when both are allowed', function () {
+      const syncs = spec.getUserSyncs({ iframeEnabled: true, pixelEnabled: true }, []);
+      expect(syncs).to.deep.equal([{ type: 'iframe', url: 'https://sync.imanego.com/sync' }]);
     });
 
-    it('returns pixel syncs when pixel enabled and not iframe enabled', function() {
-      resetUserSync();
-
-      const syncs = spec.getUserSyncs({ pixelEnabled: true, iframeEnabled: false }, [bidResponse1]);
-      expect(syncs).to.deep.equal([
-        {
-          type: 'image',
-          url: 'https://adxpremium.services/api/usersync'
-        }
-      ]);
+    it('returns one image per partner slot with consent params when iframes are not allowed', function () {
+      const syncs = spec.getUserSyncs({ pixelEnabled: true }, [], { gdprApplies: true, consentString: 'CONSENT' });
+      expect(syncs).to.have.length(5);
+      expect(syncs[0]).to.deep.equal({ type: 'image', url: 'https://sync.imanego.com/px?n=0&gdpr=1&gdpr_consent=CONSENT' });
+      expect(syncs[4].url).to.equal('https://sync.imanego.com/px?n=4&gdpr=1&gdpr_consent=CONSENT');
+      expect(spec.getUserSyncs({ pixelEnabled: true }, [])).to.deep.equal([]);
     });
 
-    it('returns iframe syncs when not pixel enabled and iframe enabled', function() {
-      resetUserSync();
-
-      const syncs = spec.getUserSyncs({ pixelEnabled: false, iframeEnabled: true }, [bidResponse1]);
-      expect(syncs).to.deep.equal([
-        {
-          type: 'iframe',
-          url: 'https://adxpremium.services/api/iframeusersync'
-        }
-      ]);
-    });
-  });
-
-  describe('hasValidSupplyChainParams', function () {
-    it('returns true if schain is valid', function () {
-      const schain = {
-        'ver': '1.0',
-        'complete': 1,
-        'nodes': [
-          {
-            'asi': 'novi.ba',
-            'sid': '199424',
-            'hp': 1
-          }
-        ]
-      };
-
-      const checkSchain = hasValidSupplyChainParams(schain);
-      expect(checkSchain).to.equal(true);
-    });
-
-    it('returns false if schain is invalid', function () {
-      const schain = {
-        'ver': '1.0',
-        'complete': 1,
-        'nodes': [
-          {
-            'invalid': 'novi.ba'
-          }
-        ]
-      };
-
-      const checkSchain = hasValidSupplyChainParams(schain);
-      expect(checkSchain).to.equal(false);
+    it('allows a localhost sync endpoint for development only', function () {
+      config.setConfig({ luponmedia: { devSyncEndpoint: 'http://localhost:8001' } });
+      expect(spec.getUserSyncs({ iframeEnabled: true }, [])[0].url).to.equal('http://localhost:8001/sync');
     });
   });
 });

@@ -1,10 +1,10 @@
 import { spec, converter } from 'modules/ivsBidAdapter.js';
 import { assert } from 'chai';
-import { deepClone } from '../../../src/utils';
+import { deepClone } from '../../../src/utils.js';
 
 describe('ivsBidAdapter', function () {
   describe('isBidRequestValid()', function () {
-    let validBid = {
+    const validBid = {
       bidder: 'ivs',
       mediaTypes: {
         video: {
@@ -24,19 +24,19 @@ describe('ivsBidAdapter', function () {
     });
 
     it('should return false if publisherId info is missing', function () {
-      let bid = deepClone(validBid);
+      const bid = deepClone(validBid);
       delete bid.params.publisherId;
       assert.isFalse(spec.isBidRequestValid(bid));
     });
 
     it('should return false for empty video parameters', function () {
-      let bid = deepClone(validBid);
+      const bid = deepClone(validBid);
       delete bid.mediaTypes.video;
       assert.isFalse(spec.isBidRequestValid(bid));
     });
 
     it('should return false for non instream context', function () {
-      let bid = deepClone(validBid);
+      const bid = deepClone(validBid);
       bid.mediaTypes.video.context = 'outstream';
       assert.isFalse(spec.isBidRequestValid(bid));
     });
@@ -191,5 +191,12 @@ describe('ivsBidAdapter', function () {
     it('should return empty when no response', function () {
       assert.ok(!spec.interpretResponse({}, request));
     });
+  });
+});
+
+describe('ivsBidAdapter consent IDs', function () {
+  it('declares its Google Additional Consent provider ID', function () {
+    expect(spec.acpId).to.equal(3831);
+    expect(spec.gvlid).to.be.undefined;
   });
 });

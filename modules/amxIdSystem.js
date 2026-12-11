@@ -5,14 +5,21 @@
  * @module modules/amxIdSystem
  * @requires module:modules/userId
  */
-import {uspDataHandler} from '../src/adapterManager.js';
-import {ajaxBuilder} from '../src/ajax.js';
-import {submodule} from '../src/hook.js';
-import {getRefererInfo} from '../src/refererDetection.js';
-import {deepAccess, logError} from '../src/utils.js';
-import {getStorageManager} from '../src/storageManager.js';
-import {MODULE_TYPE_UID} from '../src/activities/modules.js';
-import {domainOverrideToRootDomain} from '../libraries/domainOverrideToRootDomain/index.js';
+import { uspDataHandler } from '../src/adapterManager.js';
+import { ajaxBuilder } from '../src/ajax.js';
+import { submodule } from '../src/hook.js';
+import { getRefererInfo } from '../src/refererDetection.js';
+import { activityParams } from '../src/activities/activityParams.js';
+import { logError } from '../src/utils.js';
+import { getStorageManager } from '../src/storageManager.js';
+import { MODULE_TYPE_UID } from '../src/activities/modules.js';
+import { domainOverrideToRootDomain } from '../libraries/domainOverrideToRootDomain/index.js';
+
+import { getGlobalVarName } from '../src/buildOptions.js';
+
+/**
+ * @typedef {import('./amxIdSystem.d.ts').AmxIdParams} AmxIdParams
+ */
 
 const NAME = 'amxId';
 const GVL_ID = 737;
@@ -20,9 +27,9 @@ const ID_KEY = NAME;
 const version = '2.0';
 const SYNC_URL = 'https://id.a-mx.com/sync/';
 const AJAX_TIMEOUT = 300;
-const AJAX_OPTIONS = {method: 'GET', withCredentials: true, contentType: 'text/plain'};
+const AJAX_OPTIONS = { method: 'GET', withCredentials: true, contentType: 'text/plain' };
 
-export const storage = getStorageManager({moduleName: NAME, moduleType: MODULE_TYPE_UID});
+export const storage = getStorageManager({ moduleName: NAME, moduleType: MODULE_TYPE_UID });
 const AMUID_KEY = '__amuidpb';
 const getBidAdapterID = () => storage.localStorageIsEnabled() ? storage.getDataFromLocalStorage(AMUID_KEY) : null;
 
@@ -101,13 +108,13 @@ export const amxIdSubmodule = {
       return undefined;
     }
 
-    const consent = consentData || { gdprApplies: false, consentString: '' };
+    const consent = consentData?.gdpr || { gdprApplies: false, consentString: '' };
     const client = ajaxBuilder(AJAX_TIMEOUT);
     const usp = uspDataHandler.getConsentData();
-    const ref = getRefererInfo();
+    const ref = getRefererInfo(activityParams(MODULE_TYPE_UID, NAME));
 
     const params = {
-      tagId: deepAccess(config, 'params.tagId', ''),
+      tagId: config?.params?.tagId ?? '',
 
       ref: ref.ref,
       u: ref.location,
@@ -117,7 +124,7 @@ export const amxIdSubmodule = {
 
       v: '$prebid.version$',
       av: version,
-      vg: '$$PREBID_GLOBAL$$',
+      vg: getGlobalVarName(),
       us_privacy: usp,
       am: getBidAdapterID(),
       gdpr: consent.gdprApplies ? 1 : 0,
@@ -142,7 +149,6 @@ export const amxIdSubmodule = {
                 logError(`${NAME} invalid response`, responseText);
               }
             }
-
             done(null);
           },
         },

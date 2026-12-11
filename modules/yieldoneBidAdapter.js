@@ -1,7 +1,10 @@
-import {deepAccess, isEmpty, isStr, logWarn, parseSizesInput} from '../src/utils.js';
-import {registerBidder} from '../src/adapters/bidderFactory.js';
-import {Renderer} from '../src/Renderer.js';
-import {BANNER, VIDEO} from '../src/mediaTypes.js';
+import { deepAccess, isEmpty, isStr, logWarn, parseSizesInput } from '../src/utils.js';
+import { registerBidder } from '../src/adapters/bidderFactory.js';
+import { Renderer } from '../src/Renderer.js';
+import { BANNER, VIDEO } from '../src/mediaTypes.js';
+import { getBrowser, getOS } from '../libraries/userAgentUtils/index.js';
+import { browserTypes, osTypes } from '../libraries/userAgentUtils/userAgentTypes.enums.js';
+import { BOL_LIKE_USER_AGENTS } from '../libraries/userAgentUtils/constants.js';
 
 /**
  * @typedef {import('../src/adapters/bidderFactory').Bid} Bid
@@ -15,18 +18,20 @@ import {BANNER, VIDEO} from '../src/mediaTypes.js';
  */
 
 const BIDDER_CODE = 'yieldone';
+const ACP_ID = 385; // Google Additional Consent provider ID
 const ENDPOINT_URL = 'https://y.one.impact-ad.jp/h_bid';
 const USER_SYNC_URL = 'https://y.one.impact-ad.jp/push_sync';
 const VIDEO_PLAYER_URL = 'https://img.ak.impact-ad.jp/ic/pone/ivt/firstview/js/dac-video-prebid.min.js';
 const CMER_PLAYER_URL = 'https://an.cmertv.com/hb/renderer/cmertv-video-yone-prebid.min.js';
 const VIEWABLE_PERCENTAGE_URL = 'https://img.ak.impact-ad.jp/ic/pone/ivt/firstview/js/prebid-adformat-config.js';
 
-const DEFAULT_VIDEO_SIZE = {w: 640, h: 360};
+const DEFAULT_VIDEO_SIZE = { w: 640, h: 360 };
 
-/** @type BidderSpec */
+/** @type {BidderSpec} */
 export const spec = {
   code: BIDDER_CODE,
-  aliases: ['y1'],
+  acpId: ACP_ID,
+  aliases: [{ code: 'y1', acpId: ACP_ID }],
   supportedMediaTypes: [BANNER, VIDEO],
   /**
    * Determines whether or not the given bid request is valid.
@@ -83,32 +88,16 @@ export const spec = {
           break;
       }
 
-      // LiveRampID
-      const idlEnv = deepAccess(bidRequest, 'userId.idl_env');
-      if (isStr(idlEnv) && !isEmpty(idlEnv)) {
-        payload.lr_env = idlEnv;
+      // GPID
+      const gpid = deepAccess(bidRequest, 'ortb2Imp.ext.gpid');
+      if (isStr(gpid) && !isEmpty(gpid)) {
+        payload.gpid = gpid;
       }
 
-      // IMID
-      const imuid = deepAccess(bidRequest, 'userId.imuid');
-      if (isStr(imuid) && !isEmpty(imuid)) {
-        payload.imuid = imuid;
-      }
-
-      // DACID
-      const fuuid = deepAccess(bidRequest, 'userId.dacId.fuuid');
-      const dacid = deepAccess(bidRequest, 'userId.dacId.id');
-      if (isStr(fuuid) && !isEmpty(fuuid)) {
-        payload.fuuid = fuuid;
-      }
-      if (isStr(dacid) && !isEmpty(dacid)) {
-        payload.dac_id = dacid;
-      }
-
-      // ID5
-      const id5id = deepAccess(bidRequest, 'userId.id5id.uid');
-      if (isStr(id5id) && !isEmpty(id5id)) {
-        payload.id5Id = id5id;
+      // instl
+      const instl = deepAccess(bidRequest, 'ortb2Imp.instl');
+      if (instl === 1 || instl === '1') {
+        payload.instl = 1;
       }
 
       return {
@@ -121,7 +110,7 @@ export const spec = {
   /**
    * Unpack the response from the server into a list of bids.
    * @param {ServerResponse} serverResponse - A successful response from the server.
-   * @param {BidRequest} bidRequests
+   * @param {BidRequest} bidRequest
    * @returns {Bid[]} - An array of bids which were nested inside the server.
    */
   interpretResponse: function(serverResponse, bidRequest) {
@@ -155,7 +144,7 @@ export const spec = {
 
       if (response.adTag && renderId === 'ViewableRendering') {
         bidResponse.mediaType = BANNER;
-        let viewableScript = `
+        const viewableScript = `
         <script src="${VIEWABLE_PERCENTAGE_URL}"></script>
         <script>
         let width =${bidResponse.width};
@@ -219,17 +208,19 @@ export const spec = {
   /**
    * Register the user sync pixels which should be dropped after the auction.
    * @param {SyncOptions} syncOptions Which user syncs are allowed?
+   * @param {ServerResponse[]} serverResponses List of server's responses.
+   * @param {Object} gdprConsent Is the GDPR Consent object wrapping gdprApplies {boolean} and consentString {string} attributes.
    * @returns {UserSync[]} The user syncs which should be dropped.
    */
-  getUserSyncs: function(syncOptions) {
-    if (syncOptions.iframeEnabled) {
+  getUserSyncs: function(syncOptions, serverResponses, gdprConsent) {
+    if (syncOptions.iframeEnabled && !skipSync(gdprConsent)) {
       return [{
         type: 'iframe',
         url: USER_SYNC_URL
       }];
     }
   },
-}
+};
 
 /**
  * NOTE: server side does not yet support multiple formats.
@@ -304,7 +295,7 @@ function getVideoSize(bidRequest, enabledOldFormat = true, enabled1x1 = true) {
     }
 
     const splited = size.split('x');
-    const sizeObj = {w: parseInt(splited[0], 10), h: parseInt(splited[1], 10)};
+    const sizeObj = { w: parseInt(splited[0], 10), h: parseInt(splited[1], 10) };
     const _isValidPlayerSize = !(isEmpty(sizeObj)) && (isFinite(sizeObj.w) && isFinite(sizeObj.h));
     if (!_isValidPlayerSize) {
       return result;
@@ -312,7 +303,7 @@ function getVideoSize(bidRequest, enabledOldFormat = true, enabled1x1 = true) {
 
     result = sizeObj;
     return result;
-  }
+  };
 
   let playerSize = _getPlayerSize(deepAccess(bidRequest, 'mediaTypes.video.playerSize'));
 
@@ -333,7 +324,7 @@ function getVideoSize(bidRequest, enabledOldFormat = true, enabled1x1 = true) {
 
 /**
  * Create render for outstream video.
- * @param {Object} serverResponse.body -
+ * @param {Object} response -
  * @returns {Renderer} - Prebid Renderer object
  */
 function newRenderer(response) {
@@ -364,7 +355,7 @@ function outstreamRender(bid) {
 
 /**
  * Create render for cmer outstream video.
- * @param {Object} serverResponse.body -
+ * @param {Object} response -
  * @returns {Renderer} - Prebid Renderer object
  */
 function newCmerRenderer(response) {
@@ -391,6 +382,31 @@ function cmerRender(bid) {
   bid.renderer.push(() => {
     window.CMERYONEPREBID.renderPrebid(bid);
   });
+}
+
+/**
+ * Stop sending push_sync requests in case it's either Safari browser OR iOS device OR GDPR applies OR it's bot-like traffic.
+ * Data extracted from navigator's userAgent
+ * @param {Object} gdprConsent Is the GDPR Consent object wrapping gdprApplies {boolean} and consentString {string} attributes.
+ */
+function skipSync(gdprConsent) {
+  return (getBrowser() === browserTypes.SAFARI || getOS() === osTypes.IOS) || gdprApplies(gdprConsent) || isBotLikeTraffic();
+}
+
+/**
+ * Check if GDPR applies.
+ */
+function gdprApplies(gdprConsent) {
+  return gdprConsent && typeof gdprConsent.gdprApplies === 'boolean' && gdprConsent.gdprApplies;
+}
+
+/**
+ * Check if the user agent is bot-like
+ * @returns {boolean}
+ */
+function isBotLikeTraffic() {
+  const botPattern = new RegExp(BOL_LIKE_USER_AGENTS.join('|'), 'i');
+  return botPattern.test(navigator.userAgent);
 }
 
 registerBidder(spec);

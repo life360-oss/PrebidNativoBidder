@@ -1,12 +1,19 @@
-import {registerBidder} from '../src/adapters/bidderFactory.js';
+import { registerBidder } from '../src/adapters/bidderFactory.js';
 import { getStorageManager } from '../src/storageManager.js';
 import { ajax } from '../src/ajax.js';
+import { getBoundingClientRect } from '../libraries/boundingClientRect/boundingClientRect.js';
+import { getWinDimensions, getWindowTop } from '../src/utils.js';
+import { getDocumentTitle } from '../src/activities/pageDetail.js';
+import { activityParams } from '../src/activities/activityParams.js';
+import { MODULE_TYPE_BIDDER } from '../src/activities/modules.js';
 
-export const storage = getStorageManager({bidderCode: 'mantis'});
+const BIDDER_CODE = 'mantis';
+
+export const storage = getStorageManager({ bidderCode: BIDDER_CODE });
 
 function inIframe() {
   try {
-    return window.self !== window.top && !window.mantis_link;
+    return window.self !== getWindowTop() && !window.mantis_link;
   } catch (e) {
     return true;
   }
@@ -26,7 +33,7 @@ export function onVisible(win, element, doOnVisible, time, pct) {
   var listener;
   var doCheck = function (winWidth, winHeight, rect) {
     var hidden = typeof document.hidden !== 'undefined' && document.hidden;
-    if (rect.width == 0 || rect.height == 0 || hidden) {
+    if (rect.width === 0 || rect.height === 0 || hidden) {
       return whenNotVisible();
     }
     var minHeight = (rect.height * pct);
@@ -73,9 +80,10 @@ export function onVisible(win, element, doOnVisible, time, pct) {
     });
   }
   interval = setInterval(function () {
-    var winHeight = (win.innerHeight || document.documentElement.clientHeight);
-    var winWidth = (win.innerWidth || document.documentElement.clientWidth);
-    doCheck(winWidth, winHeight, element.getBoundingClientRect());
+    const windowDimensions = getWinDimensions();
+    var winHeight = (windowDimensions.innerHeight || windowDimensions.document.documentElement.clientHeight);
+    var winWidth = (windowDimensions.innerWidth || windowDimensions.document.documentElement.clientWidth);
+    doCheck(winWidth, winHeight, getBoundingClientRect(element));
   }, 100);
 }
 function storeUuid(uuid) {
@@ -93,7 +101,7 @@ function storeUuid(uuid) {
 
 function onMessage(type, callback) {
   window.addEventListener('message', function (event) {
-    if (event.data.mantis && event.data.type == type) {
+    if (event.data.mantis && event.data.type === type) {
       callback(event.data.data);
     }
   }, false);
@@ -139,7 +147,7 @@ function jsonToQuery(data, chain, form) {
           jsonToQuery(aval, akey, parts);
         }
       }
-    } else if (isObject(val) && val != data) {
+    } else if (isObject(val) && val !== data) {
       jsonToQuery(val, queryKey, parts);
     } else if (isSendable(val)) {
       parts.push(queryKey + '=' + encodeURIComponent(val));
@@ -148,7 +156,7 @@ function jsonToQuery(data, chain, form) {
   return parts.join('&');
 }
 
-function buildMantisUrl(path, data, domain) {
+function buildMantisUrl(path, data, domain, bidderCode = BIDDER_CODE) {
   var params = {
     referrer: document.referrer,
     tz: new Date().getTimezoneOffset(),
@@ -167,9 +175,10 @@ function buildMantisUrl(path, data, domain) {
   }
   if (!inIframe()) {
     try {
-      params.title = window.top.document.title;
-      params.referrer = window.top.document.referrer;
-      params.url = window.top.document.location.href;
+      const topWindow = getWindowTop();
+      params.title = getDocumentTitle(activityParams(MODULE_TYPE_BIDDER, bidderCode), topWindow);
+      params.referrer = topWindow.document.referrer;
+      params.url = topWindow.document.location.href;
     } catch (ex) {
     }
   } else {
@@ -195,7 +204,7 @@ function buildMantisUrl(path, data, domain) {
 }
 
 export const spec = {
-  code: 'mantis',
+  code: BIDDER_CODE,
   supportedMediaTypes: ['banner'],
   isBidRequestValid: function (bid) {
     return !!(bid.params.property && (bid.params.code || bid.params.zoneId || bid.params.zone));
@@ -207,6 +216,7 @@ export const spec = {
         property = bid.params.property;
         return true;
       }
+      return false;
     });
     const query = {
       measurable: true,
@@ -216,7 +226,7 @@ export const spec = {
           bidId: bid.bidId,
           config: bid.params,
           sizes: bid.sizes.map(function (size) {
-            return {width: size[0], height: size[1]};
+            return { width: size[0], height: size[1] };
           })
         };
       }),
@@ -230,7 +240,7 @@ export const spec = {
 
     return {
       method: 'GET',
-      url: buildMantisUrl('/prebid/display', query) + '&foo',
+      url: buildMantisUrl('/prebid/display', query, undefined, bidderRequest?.bidderCode) + '&foo',
       data: ''
     };
   },
@@ -257,13 +267,13 @@ export const spec = {
     if (syncOptions.iframeEnabled) {
       return [{
         type: 'iframe',
-        url: buildMantisUrl('/prebid/iframe', {gdpr: gdprConsent, uspConsent: uspConsent})
+        url: buildMantisUrl('/prebid/iframe', { gdpr: gdprConsent, uspConsent: uspConsent }, undefined, this?.code)
       }];
     }
     if (syncOptions.pixelEnabled) {
       return [{
         type: 'image',
-        url: buildMantisUrl('/prebid/pixel', {gdpr: gdprConsent, uspConsent: uspConsent})
+        url: buildMantisUrl('/prebid/pixel', { gdpr: gdprConsent, uspConsent: uspConsent }, undefined, this?.code)
       }];
     }
   }
@@ -271,9 +281,8 @@ export const spec = {
 
 export function sfPostMessage ($sf, width, height, callback) {
   var viewed = false;
-  // eslint-disable-next-line no-undef
+
   $sf.ext.register(width, height, function () {
-    // eslint-disable-next-line no-undef
     if ($sf.ext.inViewPercentage() < 50 || viewed) {
       return;
     }
@@ -286,7 +295,7 @@ export function iframePostMessage (win, name, callback) {
   var frames = document.getElementsByTagName('iframe');
   for (var i = 0; i < frames.length; i++) {
     var frame = frames[i];
-    if (frame.name == name) {
+    if (frame.name === name) {
       onVisible(win, frame, function (stop) {
         callback();
         stop();

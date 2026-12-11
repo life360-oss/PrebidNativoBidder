@@ -1,6 +1,6 @@
-import { expect } from 'chai'
-import { spec } from 'modules/getintentBidAdapter.js'
-import {deepClone} from 'src/utils';
+import { expect } from 'chai';
+import { spec } from 'modules/getintentBidAdapter.js';
+import { deepClone } from 'src/utils';
 
 describe('GetIntent Adapter Tests:', function () {
   const bidRequests = [{
@@ -84,7 +84,7 @@ describe('GetIntent Adapter Tests:', function () {
 
   it('Verify build video request', function () {
     const serverRequests = spec.buildRequests([videoBidRequest]);
-    let serverRequest = serverRequests[0];
+    const serverRequest = serverRequests[0];
     expect(serverRequest.url).to.equal('https://px.adhigh.net/rtb/direct_vast');
     expect(serverRequest.method).to.equal('GET');
     expect(serverRequest.data.bid_id).to.equal('bid789');
@@ -104,7 +104,7 @@ describe('GetIntent Adapter Tests:', function () {
 
   it('Verify build video request with video params', function () {
     const serverRequests = spec.buildRequests([videoBidRequestWithVideoParams]);
-    let serverRequest = serverRequests[0];
+    const serverRequest = serverRequests[0];
     expect(serverRequest.url).to.equal('https://px.adhigh.net/rtb/direct_vast');
     expect(serverRequest.method).to.equal('GET');
     expect(serverRequest.data.bid_id).to.equal('bid789');
@@ -120,24 +120,24 @@ describe('GetIntent Adapter Tests:', function () {
 
   it('Verify bid floor without price floors module', function() {
     const bidRequestWithFloor = deepClone(bidRequests[0]);
-    bidRequestWithFloor.params.floor = 10
-    bidRequestWithFloor.params.cur = 'USD'
+    bidRequestWithFloor.params.floor = 10;
+    bidRequestWithFloor.params.cur = 'USD';
 
     const serverRequests = spec.buildRequests([bidRequestWithFloor]);
-    let serverRequest = serverRequests[0];
+    const serverRequest = serverRequests[0];
     expect(serverRequest.data.cur).to.equal('USD');
     expect(serverRequest.data.floor).to.equal(10);
   });
 
   it('Verify bid floor with price floors module', function() {
     const bidRequestWithFloor = deepClone(bidRequests[0]);
-    bidRequestWithFloor.params.floor = 10
-    bidRequestWithFloor.params.cur = 'USD'
-    const getFloorResponse = {floor: 5, currency: 'EUR'};
+    bidRequestWithFloor.params.floor = 10;
+    bidRequestWithFloor.params.cur = 'USD';
+    const getFloorResponse = { floor: 5, currency: 'EUR' };
     bidRequestWithFloor.getFloor = () => getFloorResponse;
 
     const serverRequests = spec.buildRequests([bidRequestWithFloor]);
-    let serverRequest = serverRequests[0];
+    const serverRequest = serverRequests[0];
     expect(serverRequest.data.cur).to.equal('EUR');
     expect(serverRequest.data.floor).to.equal(5);
   });
@@ -200,7 +200,7 @@ describe('GetIntent Adapter Tests:', function () {
 
   it('Verify bidder aliases', function () {
     expect(spec.aliases).to.have.lengthOf(1);
-    expect(spec.aliases[0]).to.equal('getintentAdapter');
+    expect(spec.aliases[0].code).to.equal('getintentAdapter');
   });
 
   it('Verify supported media types', function () {
@@ -216,5 +216,16 @@ describe('GetIntent Adapter Tests:', function () {
     expect(spec.isBidRequestValid({ params: {} })).to.equal(false);
     expect(spec.isBidRequestValid({ params: { test: 123 } })).to.equal(false);
     expect(spec.isBidRequestValid({ params: { pid: 111, tid: 222 } })).to.equal(true);
+  });
+});
+
+describe('getintentBidAdapter consent IDs', function () {
+  it('declares its Google Additional Consent provider ID', function () {
+    expect(spec.acpId).to.equal(1215);
+    expect(spec.gvlid).to.be.undefined;
+  });
+
+  it('declares the same Additional Consent provider ID on its aliases', function () {
+    expect(spec.aliases.find(alias => alias.code === 'getintentAdapter')).to.have.property('acpId', 1215);
   });
 });

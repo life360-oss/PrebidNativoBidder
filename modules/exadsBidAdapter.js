@@ -1,6 +1,7 @@
 import * as utils from '../src/utils.js';
 import { BANNER, NATIVE, VIDEO } from '../src/mediaTypes.js';
 import { registerBidder } from '../src/adapters/bidderFactory.js';
+import { parseDomain } from '../src/refererDetection.js';
 
 const BIDDER = 'exads';
 
@@ -24,10 +25,10 @@ const adPartnerHandlers = {
 function handleReqORTB2Dot4(validBidRequest, endpointUrl, bidderRequest) {
   utils.logInfo(`Calling endpoint for ortb_2_4:`, endpointUrl);
   const gdprConsent = getGdprConsentChoice(bidderRequest);
-  const envParams = getEnvParams();
+  const envParams = getEnvParams(bidderRequest);
 
   // Make a dynamic bid request to the ad partner's endpoint
-  let bidRequestData = {
+  const bidRequestData = {
     'id': validBidRequest.bidId, // NOT bid.bidderRequestId or bid.auctionId
     'at': 1,
     'imp': [],
@@ -70,7 +71,7 @@ function handleReqORTB2Dot4(validBidRequest, endpointUrl, bidderRequest) {
   if (gdprConsent && gdprConsent.gdprApplies) {
     bidRequestData.user['ext'] = {
       consent: gdprConsent.consentString
-    }
+    };
   }
 
   if (validBidRequest.params.dsa && (
@@ -85,7 +86,7 @@ function handleReqORTB2Dot4(validBidRequest, endpointUrl, bidderRequest) {
           'datatopub': validBidRequest.params.dsa.datatopub
         }
       }
-    }
+    };
   }
 
   const impData = imps.get(validBidRequest.params.impressionId);
@@ -177,7 +178,7 @@ function handleResORTB2Dot4(serverResponse, request, adPartner) {
   utils.logInfo('on handleResORTB2Dot4 -> request json data:', JSON.parse(request.data));
   utils.logInfo('on handleResORTB2Dot4 -> serverResponse:', serverResponse);
 
-  let bidResponses = [];
+  const bidResponses = [];
   const bidRq = JSON.parse(request.data);
 
   if (serverResponse.hasOwnProperty('body') && serverResponse.body.hasOwnProperty('id')) {
@@ -215,7 +216,7 @@ function handleResORTB2Dot4(serverResponse, request, adPartner) {
                 url: asset.img.url,
                 height: h,
                 width: w
-              }
+              };
             } else if (asset.title != null) {
               native.title = asset.title.text;
             } else if (asset.data != null) {
@@ -233,7 +234,7 @@ function handleResORTB2Dot4(serverResponse, request, adPartner) {
               native.impressionTrackers = [];
 
               responseADM.native.eventtrackers.forEach(tracker => {
-                if (tracker.method == 1) {
+                if (Number(tracker.method) === 1) {
                   native.impressionTrackers.push(tracker.url);
                 }
               });
@@ -266,11 +267,11 @@ function handleResORTB2Dot4(serverResponse, request, adPartner) {
           nurl: bidData.nurl.replace(/^http:\/\//i, 'https://')
         };
 
-        if (mediaType == 'native') {
+        if (mediaType === 'native') {
           bidResponse.native = native;
         }
 
-        if (mediaType == 'video') {
+        if (mediaType === 'video') {
           bidResponse.vastXml = bidData.adm;
           bidResponse.width = bidData.w;
           bidResponse.height = bidData.h;
@@ -298,18 +299,18 @@ function makeBidRequest(url, data) {
     method: 'POST',
     url: url,
     data: payloadString
-  }
+  };
 }
 
 function getUrl(adPartner, bid) {
-  let endpointUrlMapping = {
+  const endpointUrlMapping = {
     [PARTNERS.ORTB_2_4]: bid.params.endpoint + '?idzone=' + bid.params.zoneId + '&fid=' + bid.params.fid
   };
 
   return endpointUrlMapping[adPartner] ? endpointUrlMapping[adPartner] : 'defaultEndpoint';
 }
 
-function getEnvParams() {
+function getEnvParams(bidderRequest) {
   const envParams = {
     lang: '',
     userAgent: '',
@@ -320,8 +321,9 @@ function getEnvParams() {
   };
 
   // TODO: all of this is already in first party data
-  envParams.domain = window.location.hostname;
-  envParams.page = window.location.protocol + '//' + window.location.host + window.location.pathname;
+  const pageUrl = bidderRequest?.refererInfo?.page || bidderRequest?.refererInfo?.topmostLocation || '';
+  envParams.domain = parseDomain(pageUrl, { noPort: true }) || '';
+  envParams.page = pageUrl.split(/[?#]/)[0];
   envParams.lang = navigator.language.indexOf('-') > -1
     ? navigator.language.split('-')[0]
     : navigator.language;
@@ -342,8 +344,8 @@ function getEnvParams() {
     envParams.osName = 'Unknown';
   }
 
-  let browserLanguage = navigator.language || navigator.userLanguage;
-  let acceptLanguage = browserLanguage.replace('_', '-');
+  const browserLanguage = navigator.language || navigator.userLanguage;
+  const acceptLanguage = browserLanguage.replace('_', '-');
 
   envParams.language = acceptLanguage;
 
@@ -447,7 +449,7 @@ export const spec = {
       return false;
     }
 
-    let adPartner = bid.params.partner;
+    const adPartner = bid.params.partner;
 
     if (adPartnerHandlers[adPartner] && adPartnerHandlers[adPartner]['validation']) {
       return adPartnerHandlers[adPartner]['validation'](bid);
@@ -461,11 +463,11 @@ export const spec = {
     utils.logInfo('on buildRequests -> bidderRequest:', bidderRequest);
 
     return validBidRequests.map(bid => {
-      let adPartner = bid.params.partner;
+      const adPartner = bid.params.partner;
 
       imps.set(bid.params.impressionId, { adPartner: adPartner, mediaType: null });
 
-      let endpointUrl = getUrl(adPartner, bid);
+      const endpointUrl = getUrl(adPartner, bid);
 
       // Call the handler for the ad partner, passing relevant parameters
       if (adPartnerHandlers[adPartner]['request']) {
